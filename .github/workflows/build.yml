@@ -22,98 +22,17 @@ jobs:
       - name: Checkout 源码
         uses: actions/checkout@v4
 
-      - name: 环境自检
-        shell: bash
-        run: |
-          echo "pwd=$(pwd)"
-          echo "tar=$(tar --version 2>&1 | head -1 || echo unknown)"
-          echo "xz=$(command -v xz || echo MISSING)"
-          echo "base64=$(command -v base64)"
-          echo "--- delta ---";  ls -l delta  || true
-          echo "--- delta2 ---"; ls -l delta2 || true
-          echo "--- delta3 ---"; ls -l delta3 || true
-          echo "--- WeatherClockTweak ---"; ls -l WeatherClockTweak | head -20
-
-      - name: 还原 2.4.0 改动（三批分块）
-        shell: bash
-        run: |
-          set -u
-          FAIL=0
-
-          unpack() {
-            dir="$1"; out="$2"
-            echo "========== $dir → $out =========="
-            set +e
-            cat "$dir"/*.b64 > "/tmp/$out.b64"
-            rc=$?; echo "cat rc=$rc size=$(wc -c < /tmp/$out.b64 2>/dev/null || echo 0)"
-            [ $rc -ne 0 ] && return 1
-
-            base64 -d "/tmp/$out.b64" > "/tmp/$out.tar.xz"
-            rc=$?; echo "base64 rc=$rc size=$(wc -c < /tmp/$out.tar.xz 2>/dev/null || echo 0)"
-            [ $rc -ne 0 ] && return 1
-
-            mkdir -p "/tmp/$out"
-            xz -dc "/tmp/$out.tar.xz" > /tmp/$out.tar
-            rc=$?; echo "xz rc=$rc size=$(wc -c < /tmp/$out.tar 2>/dev/null || echo 0)"
-            [ $rc -ne 0 ] && return 1
-
-            tar xf "/tmp/$out.tar" -C "/tmp/$out"
-            rc=$?; echo "tar rc=$rc"
-            [ $rc -ne 0 ] && return 1
-
-            echo "解出:"; find "/tmp/$out" -type f | sort
-            set -e
-            return 0
-          }
-
-          unpack delta  d1 || FAIL=1
-          unpack delta2 d2 || FAIL=1
-          unpack delta3 d3 || FAIL=1
-
-          if [ "$FAIL" -ne 0 ]; then
-            echo "!!! 解包失败，终止"
-            exit 1
-          fi
-
-          cd WeatherClockTweak
-          for pair in \
-            "/tmp/d1/WeatherClock/Tweak.m:WeatherClock/Tweak.m" \
-            "/tmp/d1/WeatherClock/WeatherClockPrefListController.m:WeatherClock/WeatherClockPrefListController.m" \
-            "/tmp/d1/Resources/Root.plist:Resources/Root.plist" \
-            "/tmp/d2/WeatherClock/WeatherManager.m:WeatherClock/WeatherManager.m" \
-            "/tmp/d2/WeatherClock/WCWeatherKitClient.m:WeatherClock/WCWeatherKitClient.m" \
-            "/tmp/d2/control:control" \
-            "/tmp/d3/WeatherClock/WeatherClockView.m:WeatherClock/WeatherClockView.m" ; do
-            src="${pair%%:*}"; dst="${pair##*:}"
-            if [ -f "$src" ]; then
-              cp -f "$src" "$dst" && echo "OK  $dst <- $src"
-            else
-              echo "MISSING  $src"; FAIL=1
-            fi
-          done
-
-          if [ -f /tmp/d1/README.md ]; then cp -f /tmp/d1/README.md ./README.md; fi
-
-          if [ "$FAIL" -ne 0 ]; then echo "!!! 覆盖失败"; exit 1; fi
-
-          echo "== 核对 =="
-          wc -l WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m WeatherClock/WeatherClockView.m WeatherClock/Tweak.m
-          grep -c "cachedConditionForCity" WeatherClock/WeatherClockView.m || echo "grep: 0"
-          grep -c "weatherkit.apple.com" WeatherClock/WCWeatherKitClient.m || echo "grep: 0"
-          echo "还原完成"
+      - name: 还原 2.4.0 改动（python tools/restore.py）
+        run: python3 tools/restore.py
 
       - name: 生成赞助二维码
         shell: bash
         run: |
-          set -u
           if ! command -v qrencode >/dev/null 2>&1; then
             brew install qrencode || exit 1
           fi
-          cd WeatherClockTweak
-          qrencode -o Resources/SponsorQR.png -s 16 -m 4 -l M "$SPONSOR_QR"
-          rc=$?
-          echo "qrencode rc=$rc"
-          ls -l Resources/SponsorQR.png || exit 1
+          qrencode -o WeatherClockTweak/Resources/SponsorQR.png -s 16 -m 4 -l M "$SPONSOR_QR" || exit 1
+          ls -l WeatherClockTweak/Resources/SponsorQR.png || exit 1
 
       - name: 打印工具链版本
         shell: bash
@@ -127,24 +46,18 @@ jobs:
           brew install ldid dpkg make 2>/dev/null || brew install ldid dpkg || true
           echo "ldid: $(command -v ldid || echo MISSING)"
           echo "dpkg-deb: $(command -v dpkg-deb || echo MISSING)"
-          echo "make: $(command -v make || echo MISSING)"
 
       - name: 安装 roothide/theos
-        shell: bash
         run: |
-          set -u
           export THEOS=$HOME/theos
           git clone --recursive https://github.com/roothide/theos.git "$THEOS" --depth 1 || exit 1
           echo "THEOS=$THEOS" >> $GITHUB_ENV
-          ls "$THEOS"
 
       - name: 链接 Xcode 自带 iOS SDK
-        shell: bash
         run: |
-          set -u
           SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
-          echo "SDK_VER=$SDK_VER  PATH=$SDK_PATH"
+          echo "SDK_VER=$SDK_VER"
           mkdir -p "$THEOS/sdks"
           ln -sfn "$SDK_PATH" "$THEOS/sdks/iPhoneOS${SDK_VER}.sdk"
           ln -sfn "$SDK_PATH" "$THEOS/sdks/iPhoneOS16.0.sdk"
@@ -181,9 +94,9 @@ jobs:
           make clean package THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} THEOS_PACKAGE_DEBUG=0 > /tmp/build.log 2>&1
           rc=$?
           echo "make rc=$rc"
-          tail -40 /tmp/build.log
-          echo "----- 错误摘录 -----"
-          grep -iE "error:" /tmp/build.log | head -40 || echo "(无 error 行)"
+          tail -50 /tmp/build.log
+          echo "----- error 摘录 -----"
+          grep -iE "error:" /tmp/build.log | head -40 || echo "(无 error)"
           ls -l packages/ || true
           [ $rc -eq 0 ] || exit $rc
 
@@ -194,7 +107,7 @@ jobs:
           set -u
           rm -rf /tmp/fix && mkdir -p /tmp/fix/root/DEBIAN
           DEB=$(ls -1t packages/*.deb 2>/dev/null | head -1)
-          [ -n "$DEB" ] || { echo "ERROR: 没有 deb 产物"; exit 1; }
+          [ -n "$DEB" ] || { echo "ERROR: 无 deb 产物"; exit 1; }
           echo "产物: $DEB"
           dpkg-deb -x "$DEB" /tmp/fix/root || exit 1
           dpkg-deb -e "$DEB" /tmp/fix/root/DEBIAN || exit 1
@@ -224,8 +137,7 @@ jobs:
         run: |
           set -u
           rm -rf /tmp/check && mkdir -p /tmp/check
-          DEB=$(ls -1t packages/*.deb | head -1)
-          dpkg-deb -x "$DEB" /tmp/check || exit 1
+          dpkg-deb -x packages/*.deb /tmp/check || exit 1
           DYLIB=$(find /tmp/check -name '*.dylib' | head -1)
           echo "dylib: $DYLIB"
           file "$DYLIB" || true

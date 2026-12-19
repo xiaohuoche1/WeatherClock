@@ -1,7 +1,9 @@
 name: Build Deb (Rootless + RootHide)
 
 # GitHub 免费 macOS runner 打包，matrix 同时出 rootless(无根) 与 roothide(隐根)
-# 源码基线在 WeatherClockTweak/；2.4.0 改动以 xz+base64 分块存在 delta/
+# 源码基线在 WeatherClockTweak/
+#   2.4.0 改动分两批：delta/（Tweak.m + PrefsController + Root.plist + view.patch）
+#                    delta2/（WeatherManager.m + WCWeatherKitClient.m + control）
 # 触发：手动 Run workflow，或 push 到 main
 
 on:
@@ -25,35 +27,46 @@ jobs:
       - name: Checkout 源码
         uses: actions/checkout@v4
 
-      - name: 还原 2.4.0 改动（拼接 delta/ → 解 xz → 覆盖 + 打补丁）
+      - name: 还原 2.4.0 改动
         run: |
           set -e
-          echo "== delta 分块 =="
+          echo "===== delta/ ====="
           ls -l delta/
-          cat delta/x_*.b64 > /tmp/delta.b64
-          echo "拼接后: $(wc -c < /tmp/delta.b64) 字符"
-          base64 -d /tmp/delta.b64 > /tmp/delta.tar.xz
-          echo "xz 大小: $(wc -c < /tmp/delta.tar.xz)"
-          file /tmp/delta.tar.xz || true
-          mkdir -p /tmp/delta
-          tar xJf /tmp/delta.tar.xz -C /tmp/delta
-          echo "== 解出文件 =="
-          find /tmp/delta -type f | sort
+          cat delta/x_*.b64 > /tmp/d1.b64
+          base64 -d /tmp/d1.b64 > /tmp/d1.tar.xz
+          mkdir -p /tmp/d1 && tar xJf /tmp/d1.tar.xz -C /tmp/d1
+          echo "解出:"; find /tmp/d1 -type f | sort
 
-          # 覆盖到工程
+          echo "===== delta2/ ====="
+          ls -l delta2/
+          cat delta2/z_*.b64 > /tmp/d2.b64
+          base64 -d /tmp/d2.b64 > /tmp/d2.tar.xz
+          mkdir -p /tmp/d2 && tar xJf /tmp/d2.tar.xz -C /tmp/d2
+          echo "解出:"; find /tmp/d2 -type f | sort
+
           cd WeatherClockTweak
-          cp -f /tmp/delta/WeatherClock/Tweak.m                        WeatherClock/
-          cp -f /tmp/delta/WeatherClock/WeatherClockPrefListController.m WeatherClock/
-          cp -f /tmp/delta/Resources/Root.plist                        Resources/
-          [ -f /tmp/delta/README.md ] && cp -f /tmp/delta/README.md    ./README.md
+
+          # delta/：Tweak.m、设置控制器、Root.plist
+          cp -f /tmp/d1/WeatherClock/Tweak.m                        WeatherClock/
+          cp -f /tmp/d1/WeatherClock/WeatherClockPrefListController.m WeatherClock/
+          cp -f /tmp/d1/Resources/Root.plist                        Resources/
+          [ -f /tmp/d1/README.md ] && cp -f /tmp/d1/README.md       ./README.md || true
+
+          # delta2/：WeatherManager.m、WCWeatherKitClient.m、control
+          cp -f /tmp/d2/WeatherClock/WeatherManager.m      WeatherClock/
+          cp -f /tmp/d2/WeatherClock/WCWeatherKitClient.m  WeatherClock/
+          cp -f /tmp/d2/control                            ./control
 
           # 给 View 打 4 处补丁
-          patch -p1 < /tmp/delta/WeatherClock/view.patch
+          patch -p1 < /tmp/d1/WeatherClock/view.patch
 
-          echo "== 核对 =="
+          echo "== 关键改动核对 =="
           grep -c "cachedConditionForCity" WeatherClock/WeatherClockView.m
           grep -c "wantDays" WeatherClock/WeatherClockView.m
-          wc -l WeatherClock/Tweak.m WeatherClock/WeatherClockPrefListController.m WeatherClock/WeatherClockView.m
+          grep -c "WCWeatherKitClient" WeatherClock/WeatherManager.m
+          grep -c "1.0与全部" WeatherClock/WCWeatherKitClient.m || true
+          wc -l WeatherClock/Tweak.m WeatherClock/WeatherClockPrefListController.m \
+                WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m
 
       - name: 打印工具链版本
         run: |

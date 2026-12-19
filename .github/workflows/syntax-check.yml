@@ -1,0 +1,49 @@
+name: 语法预检（诊断用）
+
+on:
+  workflow_dispatch:
+
+jobs:
+  syntax:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 还原
+        run: python3 tools/restore.py
+
+      - name: 生成二维码
+        run: |
+          brew install qrencode >/dev/null 2>&1 || true
+          qrencode -o WeatherClockTweak/Resources/SponsorQR.png -s 16 -m 4 -l M \
+            "wxp://f2f0WnVHiohsVTW9ZYRp63RtucPbTM4RA6mlmzZk3cMfgeM" || true
+
+      - name: 逐个文件语法检查（全量记录）
+        shell: bash
+        working-directory: WeatherClockTweak
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "SDK=$SDK" > /tmp/syntax.txt
+          for f in $(find WeatherClock -name '*.m' | sort); do
+            echo "########## $f ##########" >> /tmp/syntax.txt
+            xcrun clang -fsyntax-only -x objective-c \
+              -target arm64-apple-ios15.0 \
+              -isysroot "$SDK" \
+              -fobjc-arc -fmodules -fmodules-cache-path=/tmp/mcache \
+              -IWeatherClock \
+              -Wno-unused-parameter -Wno-deprecated-declarations \
+              "$f" >> /tmp/syntax.txt 2>&1
+            echo "### exit=$?" >> /tmp/syntax.txt
+          done
+          echo "=== 摘要 ==="
+          grep -E "^### exit=|^##########" /tmp/syntax.txt
+          echo "=== 错误行 ==="
+          grep -E "error:" /tmp/syntax.txt | head -60 || echo "(无)"
+
+      - name: 上传检查报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: syntax-report
+          path: /tmp/syntax.txt
+          retention-days: 7

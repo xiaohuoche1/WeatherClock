@@ -1,9 +1,13 @@
 name: Build Deb (Rootless + RootHide)
 
 # GitHub 免费 macOS runner 打包，matrix 同时出 rootless(无根) 与 roothide(隐根)
-# 源码基线在 WeatherClockTweak/
-#   2.4.0 改动分两批：delta/（Tweak.m + PrefsController + Root.plist + view.patch）
-#                    delta2/（WeatherManager.m + WCWeatherKitClient.m + control）
+# 目标系统 iOS 15.0–17.3.1
+#
+# 源码还原来源（三批 xz+base64 分块，全部在本仓库内）：
+#   delta/   → Tweak.m、WeatherClockPrefListController.m、Resources/Root.plist
+#   delta2/  → WeatherManager.m、WCWeatherKitClient.m、control
+#   delta3/  → WeatherClockView.m（已含 2.4.0 的 4 处改动，无需再打补丁）
+#
 # 触发：手动 Run workflow，或 push 到 main
 
 on:
@@ -27,46 +31,51 @@ jobs:
       - name: Checkout 源码
         uses: actions/checkout@v4
 
-      - name: 还原 2.4.0 改动
+      - name: 还原 2.4.0 改动（三批分块）
         run: |
           set -e
-          echo "===== delta/ ====="
-          ls -l delta/
-          cat delta/x_*.b64 > /tmp/d1.b64
-          base64 -d /tmp/d1.b64 > /tmp/d1.tar.xz
-          mkdir -p /tmp/d1 && tar xJf /tmp/d1.tar.xz -C /tmp/d1
-          echo "解出:"; find /tmp/d1 -type f | sort
+          unpack() {
+            local dir="$1"; local out="$2"
+            echo "===== $dir ====="
+            ls -l "$dir"
+            cat "$dir"/*.b64 > "/tmp/$out.b64"
+            echo "拼接: $(wc -c < /tmp/$out.b64) 字符"
+            base64 -d "/tmp/$out.b64" > "/tmp/$out.tar.xz"
+            echo "xz: $(wc -c < /tmp/$out.tar.xz) 字节"
+            file "/tmp/$out.tar.xz"
+            mkdir -p "/tmp/$out"
+            tar xJf "/tmp/$out.tar.xz" -C "/tmp/$out"
+            echo "解出:"; find "/tmp/$out" -type f | sort
+          }
 
-          echo "===== delta2/ ====="
-          ls -l delta2/
-          cat delta2/z_*.b64 > /tmp/d2.b64
-          base64 -d /tmp/d2.b64 > /tmp/d2.tar.xz
-          mkdir -p /tmp/d2 && tar xJf /tmp/d2.tar.xz -C /tmp/d2
-          echo "解出:"; find /tmp/d2 -type f | sort
+          unpack delta  d1
+          unpack delta2 d2
+          unpack delta3 d3
 
           cd WeatherClockTweak
 
-          # delta/：Tweak.m、设置控制器、Root.plist
+          # delta：Tweak.m / 设置控制器 / Root.plist
           cp -f /tmp/d1/WeatherClock/Tweak.m                        WeatherClock/
           cp -f /tmp/d1/WeatherClock/WeatherClockPrefListController.m WeatherClock/
           cp -f /tmp/d1/Resources/Root.plist                        Resources/
-          [ -f /tmp/d1/README.md ] && cp -f /tmp/d1/README.md       ./README.md || true
+          if [ -f /tmp/d1/README.md ]; then cp -f /tmp/d1/README.md ./README.md; fi
 
-          # delta2/：WeatherManager.m、WCWeatherKitClient.m、control
-          cp -f /tmp/d2/WeatherClock/WeatherManager.m      WeatherClock/
-          cp -f /tmp/d2/WeatherClock/WCWeatherKitClient.m  WeatherClock/
-          cp -f /tmp/d2/control                            ./control
+          # delta2：天气管理器 / WeatherKit 客户端 / control
+          cp -f /tmp/d2/WeatherClock/WeatherManager.m     WeatherClock/
+          cp -f /tmp/d2/WeatherClock/WCWeatherKitClient.m WeatherClock/
+          cp -f /tmp/d2/control                           ./control
 
-          # 给 View 打 4 处补丁
-          patch -p1 < /tmp/d1/WeatherClock/view.patch
+          # delta3：打好补丁的 View（覆盖基线）
+          cp -f /tmp/d3/WeatherClock/WeatherClockView.m WeatherClock/
 
-          echo "== 关键改动核对 =="
-          grep -c "cachedConditionForCity" WeatherClock/WeatherClockView.m
-          grep -c "wantDays" WeatherClock/WeatherClockView.m
-          grep -c "WCWeatherKitClient" WeatherClock/WeatherManager.m
-          grep -c "1.0与全部" WeatherClock/WCWeatherKitClient.m || true
+          echo "== 2.4.0 改动核对 =="
+          echo -n "cachedConditionForCity 出现次数: "; grep -c "cachedConditionForCity" WeatherClock/WeatherClockView.m
+          echo -n "wantDays(预报天数)     出现次数: "; grep -c "wantDays" WeatherClock/WeatherClockView.m
+          echo -n "WCWeatherKitClient 引用次数:     "; grep -c "WCWeatherKitClient" WeatherClock/WeatherManager.m
+          echo -n "WCSunCache 残留（应为 0）:       "; grep -c "WCSunCache" WeatherClock/WeatherClockView.m || true
           wc -l WeatherClock/Tweak.m WeatherClock/WeatherClockPrefListController.m \
-                WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m
+                WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m \
+                WeatherClock/WeatherClockView.m
 
       - name: 打印工具链版本
         run: |
@@ -102,7 +111,8 @@ jobs:
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           FAIL=0
           for f in WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m \
-                   WeatherClock/WeatherClockView.m WeatherClock/Tweak.m; do
+                   WeatherClock/WeatherClockView.m WeatherClock/Tweak.m \
+                   WeatherClock/WeatherClockPrefListController.m; do
             echo "===== 预检 $f ====="
             xcrun clang -fsyntax-only -x objective-c \
               -target arm64-apple-ios15.0 \
@@ -177,7 +187,7 @@ jobs:
           echo "== 最低系统版本（应 <= 15.0）=="
           otool -l "$DYLIB" | grep -A4 LC_BUILD_VERSION | head -8 || true
 
-          echo "== 安装路径前缀 =="
+          echo "== 安装路径前缀（rootless 应为 /var/jb，roothide 应为 /）=="
           find /tmp/check -maxdepth 4 -type d | sort
 
       - name: 保存编译日志

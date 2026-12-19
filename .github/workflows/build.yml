@@ -1,6 +1,7 @@
 name: Build Deb (Rootless + RootHide)
 
 # GitHub 免费 macOS runner 打包，matrix 同时出 rootless(无根) 与 roothide(隐根)
+# 源码以 base64 分块存放于 src/，构建前拼接还原并打入改动
 # 触发：手动 Run workflow，或 push 到 main
 
 on:
@@ -23,6 +24,51 @@ jobs:
     steps:
       - name: Checkout 源码
         uses: actions/checkout@v4
+
+      - name: 还原源码（拼接 src/ 分块 → 解压 → 覆盖改动）
+        run: |
+          set -e
+          echo "== src 分块 =="
+          ls -l src/
+          # 1) 拼接所有块
+          cat src/d_*.b64 > /tmp/delta.b64
+          echo "拼接后大小: $(wc -c < /tmp/delta.b64)"
+          # 2) base64 解码
+          base64 -d /tmp/delta.b64 > /tmp/delta.tar.gz || base64 --decode /tmp/delta.b64 > /tmp/delta.tar.gz
+          echo "tar.gz 大小: $(wc -c < /tmp/delta.tar.gz)"
+          # 3) 解压
+          mkdir -p /tmp/delta && tar xzf /tmp/delta.tar.gz -C /tmp/delta
+          find /tmp/delta -type f | sort
+
+          # 4) 从原 2.3.17 包结构建立完整工程：
+          #    这里直接以仓库内 WeatherClockTweak/ 为基础（先放基线），再覆盖改动
+          if [ ! -d WeatherClockTweak ]; then
+            echo "ERROR: 仓库缺少 WeatherClockTweak 基线目录"
+            exit 1
+          fi
+
+          # 5) 覆盖改动文件
+          cp -f /tmp/delta/Makefile WeatherClockTweak/Makefile
+          cp -f /tmp/delta/control WeatherClockTweak/control
+          cp -f /tmp/delta/WeatherClock/WeatherManager.h   WeatherClockTweak/WeatherClock/
+          cp -f /tmp/delta/WeatherClock/WeatherManager.m   WeatherClockTweak/WeatherClock/
+          cp -f /tmp/delta/WeatherClock/WCWeatherKitClient.h WeatherClockTweak/WeatherClock/
+          cp -f /tmp/delta/WeatherClock/WCWeatherKitClient.m WeatherClockTweak/WeatherClock/
+
+          # 6) 给 WeatherClockView.m 打补丁（4 处改动）
+          cd WeatherClockTweak
+          if [ -f WeatherClock/view.patch ]; then
+            echo "== 已有 view.patch，直接应用 =="
+            patch -p1 < WeatherClock/view.patch
+          else
+            cp /tmp/delta/WeatherClock/view.patch WeatherClock/view.patch
+            patch -p1 < WeatherClock/view.patch
+          fi
+
+          echo "== 改动后核对 =="
+          grep -c "cachedConditionForCity" WeatherClock/WeatherClockView.m || echo "WARN: 补丁未命中"
+          grep -c "wantDays" WeatherClock/WeatherClockView.m || echo "WARN: 预报天数未接通"
+          ls -l WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m
 
       - name: 打印工具链版本
         run: |
@@ -47,7 +93,6 @@ jobs:
           echo "SDK_VER=$SDK_VER"
           mkdir -p "$THEOS/sdks"
           ln -sfn "$SDK_PATH" "$THEOS/sdks/iPhoneOS${SDK_VER}.sdk"
-          # Makefile 的 TARGET 用 16.0，必须软链，否则 Theos 找不到 SDK
           ln -sfn "$SDK_PATH" "$THEOS/sdks/iPhoneOS16.0.sdk"
           ln -sfn "$SDK_PATH" "$THEOS/sdks/iPhoneOS15.0.sdk"
           ls -l "$THEOS/sdks"
@@ -90,7 +135,6 @@ jobs:
           dpkg-deb -e "$DEB" /tmp/fix/root/DEBIAN
           perl -i -pe "s/^Version: .*/Version: ${PKGVER}/" /tmp/fix/root/DEBIAN/control
 
-          # 主 dylib：带 entitlements（跨容器读系统天气令牌需要 no-container）
           DYLIB=$(find /tmp/fix/root -name 'WeatherClock.dylib')
           echo "== resign dylib: $DYLIB =="
           ldid -SWeatherClock/WeatherClock.entitlements "$DYLIB"

@@ -1,7 +1,7 @@
 name: Build Deb (Rootless + RootHide)
 
 # GitHub 免费 macOS runner 打包，matrix 同时出 rootless(无根) 与 roothide(隐根)
-# 改动以 xz+base64 分块存放于 src2/，基线源码在 WeatherClockTweak/
+# 源码基线在 WeatherClockTweak/；2.4.0 改动以 xz+base64 分块存在 delta/
 # 触发：手动 Run workflow，或 push 到 main
 
 on:
@@ -25,12 +25,12 @@ jobs:
       - name: Checkout 源码
         uses: actions/checkout@v4
 
-      - name: 应用 2.4.0 改动（拼接 src2/ → 解 xz → 覆盖）
+      - name: 还原 2.4.0 改动（拼接 delta/ → 解 xz → 覆盖 + 打补丁）
         run: |
           set -e
-          echo "== 分块清单 =="
-          ls -l src2/
-          cat src2/e_*.b64 > /tmp/delta.b64
+          echo "== delta 分块 =="
+          ls -l delta/
+          cat delta/x_*.b64 > /tmp/delta.b64
           echo "拼接后: $(wc -c < /tmp/delta.b64) 字符"
           base64 -d /tmp/delta.b64 > /tmp/delta.tar.xz
           echo "xz 大小: $(wc -c < /tmp/delta.tar.xz)"
@@ -41,22 +41,19 @@ jobs:
           find /tmp/delta -type f | sort
 
           # 覆盖到工程
-          cp -f /tmp/delta/Makefile   WeatherClockTweak/Makefile
-          cp -f /tmp/delta/control    WeatherClockTweak/control
-          cp -f /tmp/delta/WeatherClock/WeatherManager.h      WeatherClockTweak/WeatherClock/
-          cp -f /tmp/delta/WeatherClock/WeatherManager.m      WeatherClockTweak/WeatherClock/
-          cp -f /tmp/delta/WeatherClock/WCWeatherKitClient.h  WeatherClockTweak/WeatherClock/
-          cp -f /tmp/delta/WeatherClock/WCWeatherKitClient.m  WeatherClockTweak/WeatherClock/
+          cd WeatherClockTweak
+          cp -f /tmp/delta/WeatherClock/Tweak.m                        WeatherClock/
+          cp -f /tmp/delta/WeatherClock/WeatherClockPrefListController.m WeatherClock/
+          cp -f /tmp/delta/Resources/Root.plist                        Resources/
+          [ -f /tmp/delta/README.md ] && cp -f /tmp/delta/README.md    ./README.md
 
           # 给 View 打 4 处补丁
-          cd WeatherClockTweak
           patch -p1 < /tmp/delta/WeatherClock/view.patch
 
           echo "== 核对 =="
           grep -c "cachedConditionForCity" WeatherClock/WeatherClockView.m
           grep -c "wantDays" WeatherClock/WeatherClockView.m
-          grep -c "WCWeatherKitClient" WeatherClock/WeatherManager.m
-          ls -l WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m
+          wc -l WeatherClock/Tweak.m WeatherClock/WeatherClockPrefListController.m WeatherClock/WeatherClockView.m
 
       - name: 打印工具链版本
         run: |

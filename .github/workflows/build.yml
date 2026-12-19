@@ -1,7 +1,7 @@
 name: Build Deb (Rootless + RootHide)
 
 # GitHub 免费 macOS runner 打包，matrix 同时出 rootless(无根) 与 roothide(隐根)
-# 源码以 base64 分块存放于 src/，构建前拼接还原并打入改动
+# 改动以 xz+base64 分块存放于 src2/，基线源码在 WeatherClockTweak/
 # 触发：手动 Run workflow，或 push 到 main
 
 on:
@@ -25,49 +25,37 @@ jobs:
       - name: Checkout 源码
         uses: actions/checkout@v4
 
-      - name: 还原源码（拼接 src/ 分块 → 解压 → 覆盖改动）
+      - name: 应用 2.4.0 改动（拼接 src2/ → 解 xz → 覆盖）
         run: |
           set -e
-          echo "== src 分块 =="
-          ls -l src/
-          # 1) 拼接所有块
-          cat src/d_*.b64 > /tmp/delta.b64
-          echo "拼接后大小: $(wc -c < /tmp/delta.b64)"
-          # 2) base64 解码
-          base64 -d /tmp/delta.b64 > /tmp/delta.tar.gz || base64 --decode /tmp/delta.b64 > /tmp/delta.tar.gz
-          echo "tar.gz 大小: $(wc -c < /tmp/delta.tar.gz)"
-          # 3) 解压
-          mkdir -p /tmp/delta && tar xzf /tmp/delta.tar.gz -C /tmp/delta
+          echo "== 分块清单 =="
+          ls -l src2/
+          cat src2/e_*.b64 > /tmp/delta.b64
+          echo "拼接后: $(wc -c < /tmp/delta.b64) 字符"
+          base64 -d /tmp/delta.b64 > /tmp/delta.tar.xz
+          echo "xz 大小: $(wc -c < /tmp/delta.tar.xz)"
+          file /tmp/delta.tar.xz || true
+          mkdir -p /tmp/delta
+          tar xJf /tmp/delta.tar.xz -C /tmp/delta
+          echo "== 解出文件 =="
           find /tmp/delta -type f | sort
 
-          # 4) 从原 2.3.17 包结构建立完整工程：
-          #    这里直接以仓库内 WeatherClockTweak/ 为基础（先放基线），再覆盖改动
-          if [ ! -d WeatherClockTweak ]; then
-            echo "ERROR: 仓库缺少 WeatherClockTweak 基线目录"
-            exit 1
-          fi
+          # 覆盖到工程
+          cp -f /tmp/delta/Makefile   WeatherClockTweak/Makefile
+          cp -f /tmp/delta/control    WeatherClockTweak/control
+          cp -f /tmp/delta/WeatherClock/WeatherManager.h      WeatherClockTweak/WeatherClock/
+          cp -f /tmp/delta/WeatherClock/WeatherManager.m      WeatherClockTweak/WeatherClock/
+          cp -f /tmp/delta/WeatherClock/WCWeatherKitClient.h  WeatherClockTweak/WeatherClock/
+          cp -f /tmp/delta/WeatherClock/WCWeatherKitClient.m  WeatherClockTweak/WeatherClock/
 
-          # 5) 覆盖改动文件
-          cp -f /tmp/delta/Makefile WeatherClockTweak/Makefile
-          cp -f /tmp/delta/control WeatherClockTweak/control
-          cp -f /tmp/delta/WeatherClock/WeatherManager.h   WeatherClockTweak/WeatherClock/
-          cp -f /tmp/delta/WeatherClock/WeatherManager.m   WeatherClockTweak/WeatherClock/
-          cp -f /tmp/delta/WeatherClock/WCWeatherKitClient.h WeatherClockTweak/WeatherClock/
-          cp -f /tmp/delta/WeatherClock/WCWeatherKitClient.m WeatherClockTweak/WeatherClock/
-
-          # 6) 给 WeatherClockView.m 打补丁（4 处改动）
+          # 给 View 打 4 处补丁
           cd WeatherClockTweak
-          if [ -f WeatherClock/view.patch ]; then
-            echo "== 已有 view.patch，直接应用 =="
-            patch -p1 < WeatherClock/view.patch
-          else
-            cp /tmp/delta/WeatherClock/view.patch WeatherClock/view.patch
-            patch -p1 < WeatherClock/view.patch
-          fi
+          patch -p1 < /tmp/delta/WeatherClock/view.patch
 
-          echo "== 改动后核对 =="
-          grep -c "cachedConditionForCity" WeatherClock/WeatherClockView.m || echo "WARN: 补丁未命中"
-          grep -c "wantDays" WeatherClock/WeatherClockView.m || echo "WARN: 预报天数未接通"
+          echo "== 核对 =="
+          grep -c "cachedConditionForCity" WeatherClock/WeatherClockView.m
+          grep -c "wantDays" WeatherClock/WeatherClockView.m
+          grep -c "WCWeatherKitClient" WeatherClock/WeatherManager.m
           ls -l WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m
 
       - name: 打印工具链版本
@@ -124,7 +112,7 @@ jobs:
           echo "----- 告警/错误摘录 -----"
           grep -iE "error:|warning: .*(incompatible|implicit|truncat)" /tmp/build.log | head -50 || true
 
-      - name: 解包重签 dylib 与偏好 bundle 二进制
+      - name: 解包重签 dylib 与偏好 bundle
         working-directory: WeatherClockTweak
         run: |
           set -e
@@ -141,14 +129,12 @@ jobs:
 
           PREFBIN=$(find /tmp/fix/root -path '*PreferenceBundles*' -name 'WeatherClockPrefs' -type f)
           if [ -n "$PREFBIN" ]; then
-            echo "== resign prefs bin: $PREFBIN =="
             ldid -SWeatherClock/WeatherClock.entitlements "$PREFBIN"
           else
-            echo "ERROR: 未找到偏好 bundle 控制器二进制"; exit 1
+            echo "ERROR: 未找到偏好 bundle 二进制"; exit 1
           fi
 
           INJPLIST=$(find /tmp/fix/root -path '*DynamicLibraries*' -name 'WeatherClock.plist')
-          echo "== convert plist: $INJPLIST =="
           plutil -convert binary1 "$INJPLIST"
 
           sudo chown -R 0:0 /tmp/fix/root || chown -R 0:0 /tmp/fix/root
@@ -158,7 +144,7 @@ jobs:
           dpkg-deb -b /tmp/fix/root "packages/$NAME"
           ls -l packages/
 
-      - name: 校验签名段与最低系统版本（${{ matrix.scheme }}）
+      - name: 校验签名段与最低系统版本
         working-directory: WeatherClockTweak
         run: |
           set -e
@@ -169,16 +155,16 @@ jobs:
           file "$DYLIB"
           lipo -info "$DYLIB" || true
           SIG=$(otool -l "$DYLIB" | grep -c LC_CODE_SIGNATURE || true)
-          echo "== 签名段数量: $SIG =="
+          echo "== 签名段: $SIG =="
           [ "$SIG" -ge 1 ] || { echo "ERROR: dylib 无签名段"; exit 1; }
 
           PREFBIN=$(find /tmp/check -path '*PreferenceBundles*' -name 'WeatherClockPrefs' -type f)
           [ -n "$PREFBIN" ] || { echo "ERROR: bundle 二进制缺失"; exit 1; }
           PSIG=$(otool -l "$PREFBIN" | grep -c LC_CODE_SIGNATURE || true)
-          [ "$PSIG" -ge 1 ] || { echo "ERROR: bundle 二进制无签名段"; exit 1; }
+          [ "$PSIG" -ge 1 ] || { echo "ERROR: bundle 无签名段"; exit 1; }
           echo "== bundle 签名段: $PSIG =="
 
-          echo "== 最低系统版本（必须 <= 15.0）=="
+          echo "== 最低系统版本（应 <= 15.0）=="
           otool -l "$DYLIB" | grep -A4 LC_BUILD_VERSION | head -8 || true
 
           echo "== 安装路径前缀 =="
@@ -192,7 +178,7 @@ jobs:
           path: /tmp/build.log
           retention-days: 7
 
-      - name: 上传 ${{ matrix.scheme }} deb 产物
+      - name: 上传 ${{ matrix.scheme }} deb
         uses: actions/upload-artifact@v4
         with:
           name: WeatherClock-${{ matrix.scheme }}-deb

@@ -18,32 +18,39 @@ jobs:
           qrencode -o WeatherClockTweak/Resources/SponsorQR.png -s 16 -m 4 -l M \
             "wxp://f2f0WnVHiohsVTW9ZYRp63RtucPbTM4RA6mlmzZk3cMfgeM" || true
 
-      - name: 逐个文件语法检查（全量记录）
+      - name: 列出 .m 文件
+        working-directory: WeatherClockTweak
+        run: |
+          echo "pwd=$(pwd)"
+          find . -name '*.m' | sort
+          echo "--- 计数: $(find . -name '*.m' | wc -l)"
+
+      - name: 语法检查（错误直接上报 annotation）
         shell: bash
         working-directory: WeatherClockTweak
         run: |
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          echo "SDK=$SDK" > /tmp/syntax.txt
+          echo "SDK=$SDK"
+          FAIL=0
           for f in $(find WeatherClock -name '*.m' | sort); do
-            echo "########## $f ##########" >> /tmp/syntax.txt
-            xcrun clang -fsyntax-only -x objective-c \
-              -target arm64-apple-ios15.0 \
-              -isysroot "$SDK" \
+            OUT=$(xcrun clang -fsyntax-only -x objective-c \
+              -target arm64-apple-ios15.0 -isysroot "$SDK" \
               -fobjc-arc -fmodules -fmodules-cache-path=/tmp/mcache \
-              -IWeatherClock \
+              -IWeatherClock -IWeatherClock/Headers \
               -Wno-unused-parameter -Wno-deprecated-declarations \
-              "$f" >> /tmp/syntax.txt 2>&1
-            echo "### exit=$?" >> /tmp/syntax.txt
+              "$f" 2>&1)
+            rc=$?
+            if [ $rc -ne 0 ]; then
+              FAIL=$((FAIL+1))
+              echo "========== $f (rc=$rc) =========="
+              echo "$OUT"
+              # 每行 error 都变成 annotation，便于在网页上直接看到
+              echo "$OUT" | grep -E "error:" | head -10 | while IFS= read -r line; do
+                echo "::error file=$f::$line"
+              done
+            else
+              echo "OK  $f"
+            fi
           done
-          echo "=== 摘要 ==="
-          grep -E "^### exit=|^##########" /tmp/syntax.txt
-          echo "=== 错误行 ==="
-          grep -E "error:" /tmp/syntax.txt | head -60 || echo "(无)"
-
-      - name: 上传检查报告
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: syntax-report
-          path: /tmp/syntax.txt
-          retention-days: 7
+          echo "失败文件数: $FAIL"
+          exit 0

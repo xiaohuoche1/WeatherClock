@@ -64,13 +64,16 @@ jobs:
           ln -sfn "$SDK_PATH" "$THEOS/sdks/iPhoneOS15.0.sdk"
           ls -l "$THEOS/sdks"
 
-      - name: 语法预检
+      - name: 语法预检（与 Makefile 同样的头文件搜索路径）
         shell: bash
         working-directory: WeatherClockTweak
         run: |
           set -u
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           FAIL=0
+          # 注意：Preferences/PSListController.h 在 WeatherClock/Headers 下，
+          # 与 Makefile 里 WeatherClockPrefs_CFLAGS = -IWeatherClock/Headers 一致
+          INC="-IWeatherClock -IWeatherClock/Headers"
           for f in WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m \
                    WeatherClock/WeatherClockView.m WeatherClock/Tweak.m \
                    WeatherClock/WeatherClockPrefListController.m; do
@@ -79,7 +82,7 @@ jobs:
               -target arm64-apple-ios15.0 \
               -isysroot "$SDK" \
               -fobjc-arc -fmodules -fmodules-cache-path=/tmp/mcache \
-              -IWeatherClock \
+              $INC \
               -Wno-unused-parameter -Wno-deprecated-declarations \
               "$f" || FAIL=1
           done
@@ -94,7 +97,7 @@ jobs:
           make clean package THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} THEOS_PACKAGE_DEBUG=0 > /tmp/build.log 2>&1
           rc=$?
           echo "make rc=$rc"
-          tail -50 /tmp/build.log
+          tail -60 /tmp/build.log
           echo "----- error 摘录 -----"
           grep -iE "error:" /tmp/build.log | head -40 || echo "(无 error)"
           ls -l packages/ || true

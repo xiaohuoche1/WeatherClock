@@ -22,16 +22,15 @@ jobs:
       - name: Checkout 源码
         uses: actions/checkout@v4
 
-      - name: 还原 2.4.0 改动
-        run: python3 tools/restore.py
-
       - name: 生成赞助二维码
         shell: bash
         run: |
-          if ! command -v qrencode >/dev/null 2>&1; then
-            brew install qrencode || exit 1
+          # 仓库里已带 SponsorQR.png；有 qrencode 就按 SPONSOR_QR 重新生成一次
+          if command -v qrencode >/dev/null 2>&1; then
+            qrencode -o WeatherClockTweak/Resources/SponsorQR.png -s 16 -m 4 -l M "$SPONSOR_QR" || true
+          elif [ ! -f WeatherClockTweak/Resources/SponsorQR.png ]; then
+            brew install qrencode && qrencode -o WeatherClockTweak/Resources/SponsorQR.png -s 16 -m 4 -l M "$SPONSOR_QR" || exit 1
           fi
-          qrencode -o WeatherClockTweak/Resources/SponsorQR.png -s 16 -m 4 -l M "$SPONSOR_QR" || exit 1
           ls -l WeatherClockTweak/Resources/SponsorQR.png || exit 1
 
       - name: 打印工具链版本

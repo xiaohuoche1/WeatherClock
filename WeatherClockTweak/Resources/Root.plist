@@ -1719,9 +1719,17 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>时间卡片 · 适配 iOS 15.0–17.3.1 · 有问题欢迎进 QQ 群反馈。</string>
+			<string>时间卡片 · 适配 iOS 15.0–17.3.1 · 天气用苹果同源数据，记得每个月打开一次系统「天气」App · 有问题欢迎进 QQ 群反馈。</string>
 			<key>label</key>
 			<string>❤️ 关于</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>showUpdateTipAgain</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>2.4.0 更新说明（苹果天气）</string>
 		</dict>
 		<dict>
 			<key>cell</key>

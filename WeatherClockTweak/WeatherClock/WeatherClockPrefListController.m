@@ -15,6 +15,8 @@ static NSString *const kWCSuiteName = @"com.jiboteng.weatherclock";
 
 /// 本次进程内是否已经检查过「热区说明」，避免每次回到页面都弹
 static BOOL sZoneTipCheckedThisRun = NO;
+/// 2.4.0 更新说明弹窗：每次进设置页只判定一次
+static BOOL sUpdateTipCheckedThisRun = NO;
 static NSString *const kWCCityKey   = @"WCCityName";
 static NSString *const kWCWeatherCityKey = @"WCWeatherCity";
 static NSString *const kWCCardBgKey = @"WCCardBgColor";
@@ -22,6 +24,12 @@ static NSString *const kWCCardTextKey = @"WCCardTextColor";
 static NSString *const kWCBorderColorKey = @"WCBorderColor";
 static NSString *const kWCCustomHolidayNameKey = @"WCCustomHolidayName";
 static NSString *const kWCCustomHolidayDateKey = @"WCCustomHolidayDate";
+
+@interface WeatherClockPrefListController (WCTips)
+- (void)showUpdateTip;
+- (void)markUpdateTipShown;
+- (void)showUpdateTipAgain;
+@end
 
 @implementation WeatherClockPrefListController
 
@@ -377,10 +385,23 @@ static NSString *WCBundleVersion(void) {
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
+    NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:kWCSuiteName];
+
+    // 2.4.0 更新说明：优先弹一次，讲清「每月开一次系统天气」这件事
+    if (!sUpdateTipCheckedThisRun) {
+        sUpdateTipCheckedThisRun = YES;
+        if (![d boolForKey:@"WCUpdateTip240Shown"]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (self.view.window) [self showUpdateTip];
+            });
+            return;
+        }
+    }
+
     // 热区说明：没点过「明白」就进页面弹一次，点过之后不再打扰
     if (sZoneTipCheckedThisRun) return;
     sZoneTipCheckedThisRun = YES;
-    NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:kWCSuiteName];
     if ([d boolForKey:@"WCZoneTipShown"]) return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
@@ -389,6 +410,43 @@ static NSString *WCBundleVersion(void) {
 }
 
 #pragma mark - 热区说明
+
+/// 2.4.0 更新说明：进设置页弹一次；「关于」里留了入口可随时再看
+- (void)showUpdateTip {
+    if ([self presentedViewController]) return;
+    NSString *msg =
+        @"这次天气整个换了一批数据：直接接苹果系统「天气」App 的同源数据（WeatherKit），"
+        @"实时温度、体感温度、小时级天气、降水概率都跟系统天气一致，城市也不用再填城市码。\n\n"
+        @"⚠️ 唯一要记住的一件事：这份数据靠系统天气的令牌，苹果大约 30 天换一次。\n"
+        @"所以请每个月打开一次系统「天气」App，滑到你的城市看一眼就行，令牌会自动续上——"
+        @"插件不用重装、也不用更新版本。\n\n"
+        @"忘了打开也不影响用：会自动退回中国天气网等国内源，照样有天气，只是体感温度和小时数据会糙一点，"
+        @"AQI 也只有走国内源时才显示。\n\n"
+        @"卡片天气长时间不更新时，先打开系统「天气」看一眼，再重新呼出卡片即可。";
+    UIAlertController *al = [UIAlertController alertControllerWithTitle:@"2.4.0 更新：天气接苹果同源"
+                                                              message:msg
+                                                       preferredStyle:UIAlertControllerStyleAlert];
+    [al addAction:[UIAlertAction actionWithTitle:@"明白，不再提示"
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *a) {
+        [self markUpdateTipShown];
+    }]];
+    [al addAction:[UIAlertAction actionWithTitle:@"稍后再说"
+                                           style:UIAlertActionStyleCancel
+                                         handler:^(UIAlertAction *a) { }]];
+    [self presentViewController:al animated:YES completion:nil];
+}
+
+- (void)markUpdateTipShown {
+    NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:kWCSuiteName];
+    [d setBool:YES forKey:@"WCUpdateTip240Shown"];
+    [d synchronize];
+}
+
+/// 「关于」里的入口：随时再看，不影响「不再提示」状态
+- (void)showUpdateTipAgain {
+    [self showUpdateTip];
+}
 
 /// 热区调试说明弹窗：点「明白」后写 WCZoneTipShown，以后不再自动弹；组内按钮可随时再看
 - (void)showZoneHelp {

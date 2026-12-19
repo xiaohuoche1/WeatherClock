@@ -1,108 +1,71 @@
-# WeatherClock 越狱插件（Rootless）
+# 时间卡片 WeatherClock 2.4.0 · 源码说明
 
-点击左上角状态栏时间，弹出天气时钟卡片；设置面板里可开关秒级时钟、定位天气、天气预报、实时网速、开机时长，并选择预报天数（1 天 / 3 天）。作者：季伯腾。
+越狱插件（Theos 工程）。点状态栏时间块弹出天气时钟卡片，也可从灵动岛弹出，或在锁屏常驻显示。
+作者：季伯腾 · 适配 iOS 15.0–17.3.1 · 无根（rootless）/ 隐根（roothide）双包。
 
-## 一、先说清限制（重要）
-
-- 本工程是 **Theos 原生 tweak 源码工程**。当前交付环境是 Linux x86_64，**没有 iOS SDK / Theos / clang / ldid**，因此**无法在这里直接编译出可装机的 `.deb` 二进制包**。
-- 你需要在一台装好 **Theos 的 macOS**（或配置好 iOS 工具链的 Linux）上执行打包命令，产出 rootless 的 `arm64/arm64e` deb，再用 Sileo/Cydia 安装。
-
-## 二、功能对照
-
-| 需求 | 实现位置 |
-|---|---|
-| 点状态栏时间弹出 / 收起卡片 | `WeatherClock/Tweak.xm`（hook 状态栏时间视图点击） |
-| 实时秒级时钟（开：HH:mm:ss；关：HH:mm） | `WeatherClock/WeatherClockView.m`，偏好 key `WCShowSeconds` |
-| 定位天气（当前温度 / 高低温 / AQI / 定位） | `WeatherClock/WeatherManager.m` + 视图，key `WCShowWeather` |
-| 天气预报开关 | key `WCShowForecast` |
-| 预报天数 1 天 / 3 天 | key `WCForecastDays`，视图按天数渲染行 |
-| 实时网速（上行 / 下行） | `WeatherClock/SpeedMonitor.m` 读 `/proc/net/dev` 计算，key `WCShowSpeed` |
-| 开机时长（本次开机运行时间） | 视图内 `sysctl(KERN_BOOTTIME)` 计算，key `WCShowUptime` |
-| 设置面板开关与选项 | `WeatherClock/Preferences/Root.plist` |
-
-## 三、编译出包（在 Theos 环境执行）
-
-1. 安装 Theos 并配置好 iOS SDK（macOS 推荐）。
-2. 把整个 `WeatherClockTweak` 目录放到 Theos 工程区。
-3. 执行：
-
-```bash
-cd WeatherClockTweak
-make package THEOS_PACKAGE_SCHEME=rootless
-```
-
-4. 产物（rootless deb）在工程 `packages/` 目录，或 Theos 的 `$(THEOS_PACKAGE_DIR)` 下。
-5. 把 deb 传到越狱设备，用 Sileo/Cydia 安装，注销 SpringBoard 后生效。
-
-## 三·补、无 Mac：GitHub Actions 自动打包
-
-没有 macOS 本机时，可用 GitHub 免费的 macOS 托管 runner 跑 Theos 打包（仓库已带 `.github/workflows/build.yml`）：
-
-1. 注册 GitHub 账号，新建一个仓库（公开或私有均可）。
-2. 把本工程所有文件上传到仓库（保留目录结构，`.github/workflows/build.yml` 路径不变）。
-3. 仓库顶部 **Actions** 标签页 → 选 **Build Rootless Deb** → **Run workflow**。
-4. 构建完成后，在该次运行页面下载 artifact `WeatherClock-rootless-deb`，里面就是 rootless deb。
-5. 把 deb 传手机用 Sileo/Cydia 安装，注销 SpringBoard。
-
-> 说明：arm64e 新 ABI 只能在 macOS 工具链编译；Actions 的 macOS runner 自带 Xcode SDK，可正常链接与签名。Linux 容器（含本云端环境）编不出可装机的 iOS dylib。
-
-## 四、安装后的使用
-
-- 点状态栏左上角时间 → 弹出卡片；再点一次 → 收起。
-- 进入系统「设置」→ 找到 **WeatherClock**：
-  - 实时秒级时钟
-  - 定位天气
-  - 天气预报
-  - 预报天数：1 天 / 3 天
-  - 实时网速
-  - 开机时长
-
-## 五、需要按真机 iOS 版本对接 / 适配的两处
-
-### 1. 天气数据接口（必须核对）
-
-iOS 没有公开的系统天气 API；越狱插件通常调用私有 `Weather.framework`，而私有类/方法随系统版本变化较大。
-- `WeatherManager.m` 里的 `fetchSystemWeatherForLocation:completion:` 目前是**骨架 + 占位数据**。
-- 对接方式二选一：
-  - **私有框架**：按你设备的 iOS 版本核对 `Weather.framework` 中实际可用的类（如 `WFLocation` / `WFWeatherService` / `WFCurrentConditions` 等），在该方法内取数并回填 `WCCurrentCondition`。
-  - **WeatherKit**：需在 entitlements 开启 `com.apple.developer.weatherkit`，把方法体替换为 WeatherKit 异步请求。
-
-### 2. 状态栏时间视图类名
-
-`tweak.xm` 中 hook 的是 `SBStatusBarTimeItemView`（iOS 13+ 常见）。若你的系统版本类名不同，需用运行时头文件确认后替换 hook 类名；若点击被手势识别拦截，可改为 hook 对应手势的识别方法。
-
-## 六、说明与预留
-
-- 网速通过读取 `/proc/net/dev` 各非回环接口字节差计算，单位自适应 B/s、KB/s、MB/s。
-- 开机时长通过 `sysctl(KERN_BOOTTIME)` 取开机时间戳，换算为天 / 时 / 分。
-- 天气状况词在视图层做了英文→中文兜底映射；AQI 等级文案需在对接天气接口时回填中文。
-
-## 七、文件结构
+## 目录
 
 ```
 WeatherClockTweak/
-├── Makefile                          # 构建配置（rootless、arm64/arm64e）
-├── control                           # deb 控制信息
-├── WeatherClock/
-│   ├── Tweak.xm                      # 注入入口：点击弹出/收起、偏好监听
-│   ├── WeatherClockView.h/.m         # 卡片视图与布局、显隐逻辑
-│   ├── WeatherManager.h/.m           # 定位 + 天气取数封装
-│   ├── WeatherClockPrefs.h/.m        # 偏好读写工具与 key 常量
-│   ├── SpeedMonitor.h/.m             # 实时网速监控
-│   └── Preferences/
-│       └── Root.plist                # 设置面板
-└── layout/var/jb/Library/PreferenceBundles/WeatherClock.bundle/
-    └── Root.plist                    # rootless 安装落点
+├─ Makefile                     # ARCHS = arm64 arm64e，TARGET 16.0:15.0
+├─ control                      # 包信息（2.4.0）
+├─ README.md                    # 本文件
+├─ layout/Library/PreferenceLoader/Preferences/WeatherClock.plist
+├─ Resources/
+│  ├─ Root.plist                # 设置面板（9 大分区）
+│  ├─ Info.plist                # 设置包版本 2.4.0
+│  ├─ Icon.png / @2x / @3x      # 设置页条目图标（29 / 58 / 87，真 PNG）
+│  └─ SponsorQR.png
+└─ WeatherClock/
+   ├─ Tweak.m                   # SpringBoard 注入：呼出、热区、锁屏常驻卡
+   ├─ WeatherClockView.m        # 卡片视图：布局、主题、动效、充电曲线
+   ├─ WeatherManager.m          # 天气取数与降级链、按城市请求队列
+   ├─ WCWeatherKitClient.m/.h   # 苹果 WeatherKit 同源客户端（系统令牌 / 自签 JWT）
+   ├─ WCWeatherFXView.m/.h      # 雨丝 / 飘雪 / 阳光 / 云影 / 雷闪
+   ├─ WeatherClockPrefs.m/.h    # 偏好键
+   ├─ WeatherClockPrefListController.m   # 设置主控制器
+   ├─ WCCityListController / WCRowOrderController / WCCardDragController
+   ├─ BatteryInfo / DeviceStatus / SpeedMonitor / NowPlaying / RainAlert
+   └─ Headers/Preferences/PSListController.h
 ```
 
-## 八、架构与前缀说明
+## 天气数据源（2.4.0）
 
-- `Makefile`：`ARCHS = arm64 arm64e`，`THEOS_PACKAGE_SCHEME = rootless`。
-- `control`：`Architecture: arm64`（rootless 现代设备通用；若你的越狱要求 arm64e 标识，按越狱文档调整该字段）。
-- rootless 安装前缀为 `/var/jb`，偏好 bundle 落点见 `layout/` 目录。
+1. **苹果 WeatherKit（首选，与系统天气 App 同源）**：`WCWeatherKitClient` 扫描系统天气容器
+   `Library/Preferences/com.apple.weather.plist` 取 `wdsAuthToken`，请求
+   `https://weatherkit.apple.com/api/v1/weather/{lang}/{lat}/{lon}?dataSets=currentWeather,forecastDaily,forecastHourly`。
+   令牌约 30 天轮换一次，401/403 会立即重扫；也可在设置里配 `WKServiceID / WKKeyID / WKTeamID / WKP8Path` 自签 JWT 兜底。
+2. **中国天气网 d1** `http://d1.weather.com.cn/weather_index/{code}.html`（必须带 Referer）——有 AQI，无日出日落。
+3. **itboy** `http://t.weather.itboy.net/api/weather/city/{code}`（仅 http）。
+4. **Open-Meteo** `https://api.open-meteo.com/v1/forecast`（最后兜底，WMO 码换算中文）。
 
-## 九、RootHide（隐藏根）适配说明
+城市 → 坐标走 `geocoding-api.open-meteo.com`；城市码走 `toy1.weather.com.cn`。
+缓存：内存 10 分钟、磁盘 6 小时（stale-while-revalidate）；各请求超时 8 秒。
 
-- 若设备为 RootHide 越狱（jbroot 为随机名目录，如 `/var/containers/Bundle/Application/.jbroot-<UUID>`）：**deb 内路径仍写 `/var/jb/...`，不要写死 UUID 目录名**，安装时由越狱的 `.jbroot` 软链自动映射。
-- 工程已带 `WeatherClock/WeatherClock.entitlements`（含 `platform-application`），供 dylib 签名用，避免访问定位 / 私有框架 / 网络时被沙箱拦截。
-- 所有依赖库必须是 rootless / roothide 版本，不可混用 rootful 库。
+## 编译
+
+不要求本机工具链，出包一律走 GitHub Actions（仓库 `.github/workflows/build.yml`）：
+
+```bash
+curl -X POST -H "Authorization: token $TOKEN" \
+  https://api.github.com/repos/xiaohuoche1/WeatherClock/actions/workflows/build.yml/dispatches \
+  -d '{"ref":"wc240"}'
+```
+
+产物为 `com.jiboteng.weatherclock_<版本>-1_iphoneos-{rootless,roothide}.deb`。
+本地若已有 Theos，等价命令：`make clean package THEOS_PACKAGE_SCHEME=rootless THEOS_PACKAGE_DEBUG=0`。
+
+## 已知限制
+
+- 卡片跑在 SpringBoard 独立窗口，采不到背后壁纸，所以「毛玻璃 / 液态玻璃」是四层自绘，不是 `UIVisualEffectView`。
+- WeatherKit 依赖系统天气 App 的令牌；若长期不打开系统天气、又关了它的后台刷新，会自动降级到国内源（数据变糙但不报错）。
+- 锁屏常驻卡片依赖 `SBLockScreenManager` 私有方法，已留 `isLockScreenShowing` 兜底。
+- 2.4.0 的 WeatherKit 链路尚未经过长时间真机跑测。
+
+## 版本记录
+
+- 2.4.0：天气改 WeatherKit 同源 + 四层降级；按城市请求队列与代次；体感温度用 `temperatureApparent`；图标换新（29/58/87 真 PNG）；包信息整理（`Architecture: iphoneos-arm64`）。
+- 2.3.17：删电池温度诊断入口。
+- 2.3.16：电池温度按 0.01℃ 单位重算，双键交叉校验。
+- 2.3.14：液态玻璃主题预设。
+- 2.3.13：天气氛围动效、时段换肤、充电曲线。

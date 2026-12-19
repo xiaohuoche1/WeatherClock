@@ -3,10 +3,12 @@ name: Build Deb (Rootless + RootHide)
 # GitHub 免费 macOS runner 打包，matrix 同时出 rootless(无根) 与 roothide(隐根)
 # 目标系统 iOS 15.0–17.3.1
 #
-# 源码还原来源（三批 xz+base64 分块，全部在本仓库内）：
+# 源码还原（三批 xz+base64 分块，全在本仓库内）：
 #   delta/   → Tweak.m、WeatherClockPrefListController.m、Resources/Root.plist
 #   delta2/  → WeatherManager.m、WCWeatherKitClient.m、control
 #   delta3/  → WeatherClockView.m（已含 2.4.0 的 4 处改动，无需再打补丁）
+# 赞助二维码不进仓库（PNG 无法再无损压缩），CI 用 qrencode 现场生成，
+# 内容见 docs/sponsor-qr.txt（已解码验证可扫）。
 #
 # 触发：手动 Run workflow，或 push 到 main
 
@@ -26,6 +28,7 @@ jobs:
     env:
       SCHEME: ${{ matrix.scheme }}
       PKGVER: 2.4.0
+      SPONSOR_QR: "wxp://f2f0WnVHiohsVTW9ZYRp63RtucPbTM4RA6mlmzZk3cMfgeM"
 
     steps:
       - name: Checkout 源码
@@ -45,7 +48,6 @@ jobs:
             file "/tmp/$out.tar.xz"
             mkdir -p "/tmp/$out"
             tar xJf "/tmp/$out.tar.xz" -C "/tmp/$out"
-            echo "解出:"; find "/tmp/$out" -type f | sort
           }
 
           unpack delta  d1
@@ -69,13 +71,27 @@ jobs:
           cp -f /tmp/d3/WeatherClock/WeatherClockView.m WeatherClock/
 
           echo "== 2.4.0 改动核对 =="
-          echo -n "cachedConditionForCity 出现次数: "; grep -c "cachedConditionForCity" WeatherClock/WeatherClockView.m
-          echo -n "wantDays(预报天数)     出现次数: "; grep -c "wantDays" WeatherClock/WeatherClockView.m
-          echo -n "WCWeatherKitClient 引用次数:     "; grep -c "WCWeatherKitClient" WeatherClock/WeatherManager.m
-          echo -n "WCSunCache 残留（应为 0）:       "; grep -c "WCSunCache" WeatherClock/WeatherClockView.m || true
-          wc -l WeatherClock/Tweak.m WeatherClock/WeatherClockPrefListController.m \
-                WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m \
-                WeatherClock/WeatherClockView.m
+          echo -n "cachedConditionForCity: "; grep -c "cachedConditionForCity" WeatherClock/WeatherClockView.m
+          echo -n "wantDays(预报天数):    "; grep -c "wantDays" WeatherClock/WeatherClockView.m
+          echo -n "WCWeatherKitClient 引用: "; grep -c "WCWeatherKitClient" WeatherClock/WeatherManager.m
+          echo -n "WCSunCache 残留(应为0):  "; grep -c "WCSunCache" WeatherClock/WeatherClockView.m || true
+
+      - name: 生成赞助二维码（SponsorQR.png）
+        run: |
+          set -e
+          if ! command -v qrencode >/dev/null 2>&1; then
+            brew install qrencode
+          fi
+          cd WeatherClockTweak
+          qrencode -o Resources/SponsorQR.png -s 16 -m 4 -l M "$SPONSOR_QR"
+          ls -l Resources/SponsorQR.png
+          file Resources/SponsorQR.png
+          # 回扫自检：能解出同一串即通过
+          if command -v zbarimg >/dev/null 2>&1; then
+            GOT=$(zbarimg --quiet --raw Resources/SponsorQR.png 2>/dev/null | tail -1)
+            echo "回扫结果: $GOT"
+            [ "$GOT" = "$SPONSOR_QR" ] && echo "✅ 二维码自检通过" || { echo "ERROR: 二维码内容不符"; exit 1; }
+          fi
 
       - name: 打印工具链版本
         run: |
@@ -164,7 +180,7 @@ jobs:
           dpkg-deb -b /tmp/fix/root "packages/$NAME"
           ls -l packages/
 
-      - name: 校验签名段与最低系统版本
+      - name: 校验签名段、资源与最低系统版本
         working-directory: WeatherClockTweak
         run: |
           set -e
@@ -183,6 +199,12 @@ jobs:
           PSIG=$(otool -l "$PREFBIN" | grep -c LC_CODE_SIGNATURE || true)
           [ "$PSIG" -ge 1 ] || { echo "ERROR: bundle 无签名段"; exit 1; }
           echo "== bundle 签名段: $PSIG =="
+
+          echo "== 偏好 bundle 资源 =="
+          find /tmp/check -path '*WeatherClockPrefs.bundle*' -type f | sort
+          QR=$(find /tmp/check -path '*WeatherClockPrefs.bundle*' -name 'SponsorQR.png' | head -1)
+          [ -n "$QR" ] || { echo "ERROR: 包内缺 SponsorQR.png"; exit 1; }
+          echo "SponsorQR: $(stat -c%s "$QR" 2>/dev/null || stat -f%z "$QR") 字节"
 
           echo "== 最低系统版本（应 <= 15.0）=="
           otool -l "$DYLIB" | grep -A4 LC_BUILD_VERSION | head -8 || true

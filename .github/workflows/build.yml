@@ -22,7 +22,7 @@ jobs:
       - name: Checkout 源码
         uses: actions/checkout@v4
 
-      - name: 还原 2.4.0 改动（python tools/restore.py）
+      - name: 还原 2.4.0 改动
         run: python3 tools/restore.py
 
       - name: 生成赞助二维码
@@ -47,11 +47,12 @@ jobs:
           echo "ldid: $(command -v ldid || echo MISSING)"
           echo "dpkg-deb: $(command -v dpkg-deb || echo MISSING)"
 
-      - name: 安装 roothide/theos
+      - name: 安装 roothide/theos（含私有头与 substrate）
         run: |
           export THEOS=$HOME/theos
           git clone --recursive https://github.com/roothide/theos.git "$THEOS" --depth 1 || exit 1
           echo "THEOS=$THEOS" >> $GITHUB_ENV
+          ls "$THEOS/include" | head -20
 
       - name: 链接 Xcode 自带 iOS SDK
         run: |
@@ -64,31 +65,8 @@ jobs:
           ln -sfn "$SDK_PATH" "$THEOS/sdks/iPhoneOS15.0.sdk"
           ls -l "$THEOS/sdks"
 
-      - name: 语法预检（与 Makefile 同样的头文件搜索路径）
-        shell: bash
-        working-directory: WeatherClockTweak
-        run: |
-          set -u
-          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          FAIL=0
-          # 注意：Preferences/PSListController.h 在 WeatherClock/Headers 下，
-          # 与 Makefile 里 WeatherClockPrefs_CFLAGS = -IWeatherClock/Headers 一致
-          INC="-IWeatherClock -IWeatherClock/Headers"
-          for f in WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m \
-                   WeatherClock/WeatherClockView.m WeatherClock/Tweak.m \
-                   WeatherClock/WeatherClockPrefListController.m; do
-            echo "===== $f ====="
-            xcrun clang -fsyntax-only -x objective-c \
-              -target arm64-apple-ios15.0 \
-              -isysroot "$SDK" \
-              -fobjc-arc -fmodules -fmodules-cache-path=/tmp/mcache \
-              $INC \
-              -Wno-unused-parameter -Wno-deprecated-declarations \
-              "$f" || FAIL=1
-          done
-          if [ "$FAIL" -ne 0 ]; then echo "语法预检未通过"; exit 1; fi
-          echo "语法预检全部通过"
-
+      # 预检直接交给 theos 的 make —— 它会用私有头（substrate.h / SpringBoard 等）
+      # 单独用 Xcode SDK 做 -fsyntax-only 必然失败，那是假错误
       - name: 编译 ${{ matrix.scheme }} 包
         shell: bash
         working-directory: WeatherClockTweak
@@ -96,12 +74,13 @@ jobs:
           set -u
           make clean package THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} THEOS_PACKAGE_DEBUG=0 > /tmp/build.log 2>&1
           rc=$?
-          echo "make rc=$rc"
-          tail -60 /tmp/build.log
-          echo "----- error 摘录 -----"
-          grep -iE "error:" /tmp/build.log | head -40 || echo "(无 error)"
+          echo "================ make rc=$rc ================"
+          echo "----- error/warning 摘录（含上下文）-----"
+          grep -nE "error:|fatal error:|No such file" /tmp/build.log | head -60 || echo "(无 error)"
+          echo "----- 末尾 80 行 -----"
+          tail -80 /tmp/build.log
           ls -l packages/ || true
-          [ $rc -eq 0 ] || exit $rc
+          exit $rc
 
       - name: 解包重签 dylib 与偏好 bundle
         shell: bash
@@ -172,6 +151,16 @@ jobs:
           name: build-log-${{ matrix.scheme }}
           path: /tmp/build.log
           retention-days: 7
+
+      - name: 保存源码快照（失败时排查用）
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: src-snapshot-${{ matrix.scheme }}
+          path: |
+            WeatherClockTweak/Makefile
+            WeatherClockTweak/control
+          retention-days: 3
 
       - name: 上传 ${{ matrix.scheme }} deb
         uses: actions/upload-artifact@v4

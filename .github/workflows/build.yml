@@ -1,0 +1,156 @@
+name: Build Deb (Rootless + RootHide)
+
+# GitHub 免费 macOS runner 打包，matrix 同时出 rootless(无根) 与 roothide(隐根)
+# 触发：手动 Run workflow，或 push 到 main
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        scheme: [ rootless, roothide ]
+    runs-on: macos-15
+
+    env:
+      SCHEME: ${{ matrix.scheme }}
+      PKGVER: 2.4.0
+
+    steps:
+      - name: Checkout 源码
+        uses: actions/checkout@v4
+
+      - name: 打印工具链版本
+        run: |
+          xcodebuild -version
+          echo "SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+
+      - name: 安装打包依赖
+        run: |
+          brew install ldid dpkg make || brew install ldid dpkg
+
+      - name: 安装 roothide/theos
+        run: |
+          export THEOS=$HOME/theos
+          git clone --recursive https://github.com/roothide/theos.git "$THEOS" --depth 1
+          echo "THEOS=$THEOS" >> $GITHUB_ENV
+          ls "$THEOS"
+
+      - name: 链接 Xcode 自带 iOS SDK
+        run: |
+          SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "SDK_VER=$SDK_VER"
+          mkdir -p "$THEOS/sdks"
+          ln -sfn "$SDK_PATH" "$THEOS/sdks/iPhoneOS${SDK_VER}.sdk"
+          # Makefile 的 TARGET 用 16.0，必须软链，否则 Theos 找不到 SDK
+          ln -sfn "$SDK_PATH" "$THEOS/sdks/iPhoneOS16.0.sdk"
+          ln -sfn "$SDK_PATH" "$THEOS/sdks/iPhoneOS15.0.sdk"
+          ls -l "$THEOS/sdks"
+
+      - name: 语法预检（失败即停）
+        working-directory: WeatherClockTweak
+        run: |
+          set -e
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          FAIL=0
+          for f in WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m \
+                   WeatherClock/WeatherClockView.m WeatherClock/Tweak.m; do
+            echo "===== 预检 $f ====="
+            xcrun clang -fsyntax-only -x objective-c \
+              -target arm64-apple-ios15.0 \
+              -isysroot "$SDK" \
+              -fobjc-arc -fmodules -fmodules-cache-path=/tmp/mcache \
+              -IWeatherClock \
+              -Wno-unused-parameter -Wno-deprecated-declarations \
+              "$f" || FAIL=1
+          done
+          if [ "$FAIL" -ne 0 ]; then echo "语法预检未通过"; exit 1; fi
+          echo "语法预检全部通过"
+
+      - name: 编译 ${{ matrix.scheme }} 包
+        working-directory: WeatherClockTweak
+        run: |
+          make clean package THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} THEOS_PACKAGE_DEBUG=0 2>&1 | tee /tmp/build.log
+          echo "----- 告警/错误摘录 -----"
+          grep -iE "error:|warning: .*(incompatible|implicit|truncat)" /tmp/build.log | head -50 || true
+
+      - name: 解包重签 dylib 与偏好 bundle 二进制
+        working-directory: WeatherClockTweak
+        run: |
+          set -e
+          rm -rf /tmp/fix && mkdir -p /tmp/fix/root/DEBIAN
+          DEB=$(ls -1t packages/*.deb | head -1)
+          echo "使用产物：$DEB"
+          dpkg-deb -x "$DEB" /tmp/fix/root
+          dpkg-deb -e "$DEB" /tmp/fix/root/DEBIAN
+          perl -i -pe "s/^Version: .*/Version: ${PKGVER}/" /tmp/fix/root/DEBIAN/control
+
+          # 主 dylib：带 entitlements（跨容器读系统天气令牌需要 no-container）
+          DYLIB=$(find /tmp/fix/root -name 'WeatherClock.dylib')
+          echo "== resign dylib: $DYLIB =="
+          ldid -SWeatherClock/WeatherClock.entitlements "$DYLIB"
+
+          PREFBIN=$(find /tmp/fix/root -path '*PreferenceBundles*' -name 'WeatherClockPrefs' -type f)
+          if [ -n "$PREFBIN" ]; then
+            echo "== resign prefs bin: $PREFBIN =="
+            ldid -SWeatherClock/WeatherClock.entitlements "$PREFBIN"
+          else
+            echo "ERROR: 未找到偏好 bundle 控制器二进制"; exit 1
+          fi
+
+          INJPLIST=$(find /tmp/fix/root -path '*DynamicLibraries*' -name 'WeatherClock.plist')
+          echo "== convert plist: $INJPLIST =="
+          plutil -convert binary1 "$INJPLIST"
+
+          sudo chown -R 0:0 /tmp/fix/root || chown -R 0:0 /tmp/fix/root
+
+          rm -f packages/*.deb
+          NAME="com.jiboteng.weatherclock_${PKGVER}-1_iphoneos-${SCHEME}.deb"
+          dpkg-deb -b /tmp/fix/root "packages/$NAME"
+          ls -l packages/
+
+      - name: 校验签名段与最低系统版本（${{ matrix.scheme }}）
+        working-directory: WeatherClockTweak
+        run: |
+          set -e
+          rm -rf /tmp/check && mkdir -p /tmp/check
+          dpkg-deb -x packages/*.deb /tmp/check
+          DYLIB=$(find /tmp/check -name '*.dylib' | head -1)
+          echo "== dylib: $DYLIB =="
+          file "$DYLIB"
+          lipo -info "$DYLIB" || true
+          SIG=$(otool -l "$DYLIB" | grep -c LC_CODE_SIGNATURE || true)
+          echo "== 签名段数量: $SIG =="
+          [ "$SIG" -ge 1 ] || { echo "ERROR: dylib 无签名段"; exit 1; }
+
+          PREFBIN=$(find /tmp/check -path '*PreferenceBundles*' -name 'WeatherClockPrefs' -type f)
+          [ -n "$PREFBIN" ] || { echo "ERROR: bundle 二进制缺失"; exit 1; }
+          PSIG=$(otool -l "$PREFBIN" | grep -c LC_CODE_SIGNATURE || true)
+          [ "$PSIG" -ge 1 ] || { echo "ERROR: bundle 二进制无签名段"; exit 1; }
+          echo "== bundle 签名段: $PSIG =="
+
+          echo "== 最低系统版本（必须 <= 15.0）=="
+          otool -l "$DYLIB" | grep -A4 LC_BUILD_VERSION | head -8 || true
+
+          echo "== 安装路径前缀 =="
+          find /tmp/check -maxdepth 4 -type d | sort
+
+      - name: 保存编译日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ matrix.scheme }}
+          path: /tmp/build.log
+          retention-days: 7
+
+      - name: 上传 ${{ matrix.scheme }} deb 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: WeatherClock-${{ matrix.scheme }}-deb
+          path: WeatherClockTweak/packages/*.deb
+          retention-days: 7

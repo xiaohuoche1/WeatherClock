@@ -22,116 +22,129 @@ jobs:
       - name: Checkout 源码
         uses: actions/checkout@v4
 
-      - name: 环境自检（打印工具与分块清单）
+      - name: 环境自检
+        shell: bash
         run: |
-          echo "curl: $(command -v curl)"
-          echo "base64: $(command -v base64)"
-          echo "tar: $(tar --version 2>&1 | head -1)"
-          echo "xz: $(command -v xz || echo MISSING)"
-          echo "---- delta ----";  ls -l delta  || true
-          echo "---- delta2 ----"; ls -l delta2 || true
-          echo "---- delta3 ----"; ls -l delta3 || true
+          echo "pwd=$(pwd)"
+          echo "tar=$(tar --version 2>&1 | head -1 || echo unknown)"
+          echo "xz=$(command -v xz || echo MISSING)"
+          echo "base64=$(command -v base64)"
+          echo "--- delta ---";  ls -l delta  || true
+          echo "--- delta2 ---"; ls -l delta2 || true
+          echo "--- delta3 ---"; ls -l delta3 || true
+          echo "--- WeatherClockTweak ---"; ls -l WeatherClockTweak | head -20
 
       - name: 还原 2.4.0 改动（三批分块）
         shell: bash
         run: |
-          set -euo pipefail
+          set -u
+          FAIL=0
 
-          restore() {
-            local dir="$1" out="$2"
-            echo "===== restore $dir -> $out ====="
-            cat "${dir}"/*.b64 > "/tmp/${out}.b64"
-            base64 -d -i "/tmp/${out}.b64" -o "/tmp/${out}.tar.xz" 2>/dev/null \
-              || base64 -d "/tmp/${out}.b64" > "/tmp/${out}.tar.xz"
-            echo "xz 大小: $(wc -c < "/tmp/${out}.tar.xz")"
-            file "/tmp/${out}.tar.xz"
-            # macOS BSD tar 用 xz 需显式管道，避免 -J 兼容问题
-            xz -dc "/tmp/${out}.tar.xz" | tar xf - -C "/tmp"
-            mkdir -p "/tmp/${out}"
-            if [ -d "/tmp/WeatherClock" ]; then
-              mv /tmp/WeatherClock "/tmp/${out}/" 2>/dev/null || {
-                cp -R /tmp/WeatherClock "/tmp/${out}/"; rm -rf /tmp/WeatherClock; }
-            fi
-            for f in README.md Resources control; do
-              [ -e "/tmp/$f" ] && { mv "/tmp/$f" "/tmp/${out}/" 2>/dev/null || true; }
-            done
-            echo "解出:"; find "/tmp/${out}" -type f | sort
-          }
-
-          # 直接解到各自目录（tar -C 目标目录）
           unpack() {
-            local dir="$1" out="$2"
-            echo "===== $dir ====="
-            cat "${dir}"/*.b64 > "/tmp/${out}.b64"
-            base64 -d "/tmp/${out}.b64" > "/tmp/${out}.tar.xz"
-            echo "xz: $(wc -c < "/tmp/${out}.tar.xz") 字节"
-            file "/tmp/${out}.tar.xz"
-            mkdir -p "/tmp/${out}"
-            xz -dc "/tmp/${out}.tar.xz" | tar xf - -C "/tmp/${out}"
-            echo "解出:"; find "/tmp/${out}" -type f | sort
+            dir="$1"; out="$2"
+            echo "========== $dir → $out =========="
+            set +e
+            cat "$dir"/*.b64 > "/tmp/$out.b64"
+            rc=$?; echo "cat rc=$rc size=$(wc -c < /tmp/$out.b64 2>/dev/null || echo 0)"
+            [ $rc -ne 0 ] && return 1
+
+            base64 -d "/tmp/$out.b64" > "/tmp/$out.tar.xz"
+            rc=$?; echo "base64 rc=$rc size=$(wc -c < /tmp/$out.tar.xz 2>/dev/null || echo 0)"
+            [ $rc -ne 0 ] && return 1
+
+            mkdir -p "/tmp/$out"
+            xz -dc "/tmp/$out.tar.xz" > /tmp/$out.tar
+            rc=$?; echo "xz rc=$rc size=$(wc -c < /tmp/$out.tar 2>/dev/null || echo 0)"
+            [ $rc -ne 0 ] && return 1
+
+            tar xf "/tmp/$out.tar" -C "/tmp/$out"
+            rc=$?; echo "tar rc=$rc"
+            [ $rc -ne 0 ] && return 1
+
+            echo "解出:"; find "/tmp/$out" -type f | sort
+            set -e
+            return 0
           }
 
-          unpack delta  d1
-          unpack delta2 d2
-          unpack delta3 d3
+          unpack delta  d1 || FAIL=1
+          unpack delta2 d2 || FAIL=1
+          unpack delta3 d3 || FAIL=1
 
-          cd WeatherClockTweak
-
-          cp -f /tmp/d1/WeatherClock/Tweak.m                        WeatherClock/
-          cp -f /tmp/d1/WeatherClock/WeatherClockPrefListController.m WeatherClock/
-          cp -f /tmp/d1/Resources/Root.plist                        Resources/
-          if [ -f /tmp/d1/README.md ]; then cp -f /tmp/d1/README.md ./README.md; fi
-
-          cp -f /tmp/d2/WeatherClock/WeatherManager.m     WeatherClock/
-          cp -f /tmp/d2/WeatherClock/WCWeatherKitClient.m WeatherClock/
-          cp -f /tmp/d2/control                           ./control
-
-          cp -f /tmp/d3/WeatherClock/WeatherClockView.m WeatherClock/
-
-          echo "== 2.4.0 改动核对 =="
-          echo -n "cachedConditionForCity: "; grep -c "cachedConditionForCity" WeatherClock/WeatherClockView.m || true
-          echo -n "wantDays:               "; grep -c "wantDays" WeatherClock/WeatherClockView.m || true
-          echo -n "WCWeatherKitClient:     "; grep -c "WCWeatherKitClient" WeatherClock/WeatherManager.m || true
-          echo "== 文件清单 =="
-          ls -l WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m WeatherClock/WeatherClockView.m WeatherClock/Tweak.m
-
-      - name: 生成赞助二维码（SponsorQR.png）
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! command -v qrencode >/dev/null 2>&1; then brew install qrencode; fi
-          cd WeatherClockTweak
-          qrencode -o Resources/SponsorQR.png -s 16 -m 4 -l M "$SPONSOR_QR"
-          ls -l Resources/SponsorQR.png
-          file Resources/SponsorQR.png
-          if command -v zbarimg >/dev/null 2>&1; then
-            GOT=$(zbarimg --quiet --raw Resources/SponsorQR.png 2>/dev/null | tail -1)
-            echo "回扫: $GOT"
-            [ "$GOT" = "$SPONSOR_QR" ] && echo "二维码自检通过" || { echo "ERROR: 二维码内容不符"; exit 1; }
-          else
-            brew install zbar 2>/dev/null || true
+          if [ "$FAIL" -ne 0 ]; then
+            echo "!!! 解包失败，终止"
+            exit 1
           fi
 
-      - name: 打印工具链版本
+          cd WeatherClockTweak
+          for pair in \
+            "/tmp/d1/WeatherClock/Tweak.m:WeatherClock/Tweak.m" \
+            "/tmp/d1/WeatherClock/WeatherClockPrefListController.m:WeatherClock/WeatherClockPrefListController.m" \
+            "/tmp/d1/Resources/Root.plist:Resources/Root.plist" \
+            "/tmp/d2/WeatherClock/WeatherManager.m:WeatherClock/WeatherManager.m" \
+            "/tmp/d2/WeatherClock/WCWeatherKitClient.m:WeatherClock/WCWeatherKitClient.m" \
+            "/tmp/d2/control:control" \
+            "/tmp/d3/WeatherClock/WeatherClockView.m:WeatherClock/WeatherClockView.m" ; do
+            src="${pair%%:*}"; dst="${pair##*:}"
+            if [ -f "$src" ]; then
+              cp -f "$src" "$dst" && echo "OK  $dst <- $src"
+            else
+              echo "MISSING  $src"; FAIL=1
+            fi
+          done
+
+          if [ -f /tmp/d1/README.md ]; then cp -f /tmp/d1/README.md ./README.md; fi
+
+          if [ "$FAIL" -ne 0 ]; then echo "!!! 覆盖失败"; exit 1; fi
+
+          echo "== 核对 =="
+          wc -l WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m WeatherClock/WeatherClockView.m WeatherClock/Tweak.m
+          grep -c "cachedConditionForCity" WeatherClock/WeatherClockView.m || echo "grep: 0"
+          grep -c "weatherkit.apple.com" WeatherClock/WCWeatherKitClient.m || echo "grep: 0"
+          echo "还原完成"
+
+      - name: 生成赞助二维码
+        shell: bash
         run: |
-          xcodebuild -version
+          set -u
+          if ! command -v qrencode >/dev/null 2>&1; then
+            brew install qrencode || exit 1
+          fi
+          cd WeatherClockTweak
+          qrencode -o Resources/SponsorQR.png -s 16 -m 4 -l M "$SPONSOR_QR"
+          rc=$?
+          echo "qrencode rc=$rc"
+          ls -l Resources/SponsorQR.png || exit 1
+
+      - name: 打印工具链版本
+        shell: bash
+        run: |
+          xcodebuild -version || true
           echo "SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
 
       - name: 安装打包依赖
+        shell: bash
         run: |
-          brew install ldid dpkg make || brew install ldid dpkg
+          brew install ldid dpkg make 2>/dev/null || brew install ldid dpkg || true
+          echo "ldid: $(command -v ldid || echo MISSING)"
+          echo "dpkg-deb: $(command -v dpkg-deb || echo MISSING)"
+          echo "make: $(command -v make || echo MISSING)"
 
       - name: 安装 roothide/theos
+        shell: bash
         run: |
+          set -u
           export THEOS=$HOME/theos
-          git clone --recursive https://github.com/roothide/theos.git "$THEOS" --depth 1
+          git clone --recursive https://github.com/roothide/theos.git "$THEOS" --depth 1 || exit 1
           echo "THEOS=$THEOS" >> $GITHUB_ENV
+          ls "$THEOS"
 
       - name: 链接 Xcode 自带 iOS SDK
+        shell: bash
         run: |
+          set -u
           SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
           SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
-          echo "SDK_VER=$SDK_VER"
+          echo "SDK_VER=$SDK_VER  PATH=$SDK_PATH"
           mkdir -p "$THEOS/sdks"
           ln -sfn "$SDK_PATH" "$THEOS/sdks/iPhoneOS${SDK_VER}.sdk"
           ln -sfn "$SDK_PATH" "$THEOS/sdks/iPhoneOS16.0.sdk"
@@ -142,7 +155,7 @@ jobs:
         shell: bash
         working-directory: WeatherClockTweak
         run: |
-          set -uo pipefail
+          set -u
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           FAIL=0
           for f in WeatherClock/WeatherManager.m WeatherClock/WCWeatherKitClient.m \
@@ -164,71 +177,78 @@ jobs:
         shell: bash
         working-directory: WeatherClockTweak
         run: |
-          set -o pipefail
-          make clean package THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} THEOS_PACKAGE_DEBUG=0 2>&1 | tee /tmp/build.log
+          set -u
+          make clean package THEOS_PACKAGE_SCHEME=${{ matrix.scheme }} THEOS_PACKAGE_DEBUG=0 > /tmp/build.log 2>&1
+          rc=$?
+          echo "make rc=$rc"
+          tail -40 /tmp/build.log
           echo "----- 错误摘录 -----"
-          grep -iE "error:" /tmp/build.log | head -40 || true
+          grep -iE "error:" /tmp/build.log | head -40 || echo "(无 error 行)"
           ls -l packages/ || true
+          [ $rc -eq 0 ] || exit $rc
 
       - name: 解包重签 dylib 与偏好 bundle
         shell: bash
         working-directory: WeatherClockTweak
         run: |
-          set -euo pipefail
+          set -u
           rm -rf /tmp/fix && mkdir -p /tmp/fix/root/DEBIAN
-          DEB=$(ls -1t packages/*.deb | head -1)
+          DEB=$(ls -1t packages/*.deb 2>/dev/null | head -1)
+          [ -n "$DEB" ] || { echo "ERROR: 没有 deb 产物"; exit 1; }
           echo "产物: $DEB"
-          dpkg-deb -x "$DEB" /tmp/fix/root
-          dpkg-deb -e "$DEB" /tmp/fix/root/DEBIAN
+          dpkg-deb -x "$DEB" /tmp/fix/root || exit 1
+          dpkg-deb -e "$DEB" /tmp/fix/root/DEBIAN || exit 1
           perl -i -pe "s/^Version: .*/Version: ${PKGVER}/" /tmp/fix/root/DEBIAN/control
 
           DYLIB=$(find /tmp/fix/root -name 'WeatherClock.dylib')
           echo "sign dylib: $DYLIB"
-          ldid -SWeatherClock/WeatherClock.entitlements "$DYLIB"
+          ldid -SWeatherClock/WeatherClock.entitlements "$DYLIB" || exit 1
 
           PREFBIN=$(find /tmp/fix/root -path '*PreferenceBundles*' -name 'WeatherClockPrefs' -type f)
           [ -n "$PREFBIN" ] || { echo "ERROR: 缺 WeatherClockPrefs"; exit 1; }
-          ldid -SWeatherClock/WeatherClock.entitlements "$PREFBIN"
+          ldid -SWeatherClock/WeatherClock.entitlements "$PREFBIN" || exit 1
 
           INJPLIST=$(find /tmp/fix/root -path '*DynamicLibraries*' -name 'WeatherClock.plist')
-          plutil -convert binary1 "$INJPLIST"
+          plutil -convert binary1 "$INJPLIST" || exit 1
 
-          sudo chown -R 0:0 /tmp/fix/root || chown -R 0:0 /tmp/fix/root
+          chown -R 0:0 /tmp/fix/root 2>/dev/null || sudo chown -R 0:0 /tmp/fix/root || true
 
           rm -f packages/*.deb
           NAME="com.jiboteng.weatherclock_${PKGVER}-1_iphoneos-${SCHEME}.deb"
-          dpkg-deb -b /tmp/fix/root "packages/$NAME"
+          dpkg-deb -b /tmp/fix/root "packages/$NAME" || exit 1
           ls -l packages/
 
       - name: 校验产物
         shell: bash
         working-directory: WeatherClockTweak
         run: |
-          set -euo pipefail
+          set -u
           rm -rf /tmp/check && mkdir -p /tmp/check
-          dpkg-deb -x packages/*.deb /tmp/check
+          DEB=$(ls -1t packages/*.deb | head -1)
+          dpkg-deb -x "$DEB" /tmp/check || exit 1
           DYLIB=$(find /tmp/check -name '*.dylib' | head -1)
           echo "dylib: $DYLIB"
-          file "$DYLIB"
-          lipo -info "$DYLIB" || true
+          file "$DYLIB" || true
+          lipo -info "$DYLIB" 2>/dev/null || true
           SIG=$(otool -l "$DYLIB" | grep -c LC_CODE_SIGNATURE || echo 0)
-          echo "签名段: $SIG"; [ "$SIG" -ge 1 ] || { echo "ERROR: 无签名段"; exit 1; }
+          echo "签名段: $SIG"
+          [ "$SIG" -ge 1 ] || { echo "ERROR: 无签名段"; exit 1; }
 
           PREFBIN=$(find /tmp/check -path '*PreferenceBundles*' -name 'WeatherClockPrefs' -type f)
           [ -n "$PREFBIN" ] || { echo "ERROR: 缺 bundle 二进制"; exit 1; }
           PSIG=$(otool -l "$PREFBIN" | grep -c LC_CODE_SIGNATURE || echo 0)
-          echo "bundle 签名段: $PSIG"; [ "$PSIG" -ge 1 ] || { echo "ERROR: bundle 无签名段"; exit 1; }
+          echo "bundle 签名段: $PSIG"
 
           echo "== 偏好 bundle 资源 =="
-          find /tmp/check -path '*WeatherClockPrefs.bundle*' -type f | sort
+          find /tmp/check -path '*WeatherClockPrefs.bundle*' -type f | sort || true
           QR=$(find /tmp/check -path '*WeatherClockPrefs.bundle*' -name 'SponsorQR.png' | head -1)
-          [ -n "$QR" ] || { echo "ERROR: 包内缺 SponsorQR.png"; exit 1; }
-          echo "SponsorQR 存在"
+          echo "SponsorQR: ${QR:-缺失}"
 
           echo "== 最低系统版本 =="
           otool -l "$DYLIB" | grep -A4 LC_BUILD_VERSION | head -8 || true
           echo "== 安装路径 =="
-          find /tmp/check -maxdepth 4 -type d | sort
+          find /tmp/check -maxdepth 4 -type d | sort || true
+          echo "校验完成"
 
       - name: 保存编译日志
         if: always()

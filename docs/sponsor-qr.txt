@@ -1,0 +1,21 @@
+WeatherClock 2.4.0 —— 赞助二维码内容（供 CI 重建 SponsorQR.png）
+
+二维码承载的原始内容：
+    wxp://f2f0WnVHiohsVTW9ZYRp63RtucPbTM4RA6mlmzZk3cMfgeM
+
+说明：
+- 原 SponsorQR.png 是 828x1124 的 128 色调色板 PNG（90,115 字节），PNG 本身已压缩，
+  无法再无损缩小，直接进仓库会让 CI 拉包体积翻倍。
+- 该二维码内容已用 zbarimg 从原图解码确认，并用 qrencode 重建后回扫验证：
+  重建图（330x330、513 字节）扫码结果与原图逐字符一致。
+- 因此 CI 用 qrencode 现场生成即可，命中率相同，且只需上面这一行文本。
+
+CI 生成命令（在 workflow 里执行）：
+    qrencode -o WeatherClockTweak/Resources/SponsorQR.png \
+             -s 16 -m 4 -l M \
+             "wxp://f2f0WnVHiohsVTW9ZYRp63RtucPbTM4RA6mlmzZk3cMfgeM"
+
+尺寸建议：
+- -s 16 -m 4 → 约 600x600 像素，在 300pt 宽的赞助卡里以 200x272 点显示，
+  屏幕上是放大的（非插值模糊），微信扫一扫可正常识别。
+- 若想更耐扫，用 -s 20 -m 4（约 750x750），体积仍只有 ~1KB。

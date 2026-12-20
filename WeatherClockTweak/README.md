@@ -64,6 +64,7 @@ curl -X POST -H "Authorization: token $TOKEN" \
 
 ## 版本记录
 
+- 2.4.0（本轮）：自动定位与定位自检下线，天气只按设置里填写的城市取（越狱机 SpringBoard 拿不到定位授权，自动定位只能落 IP 级，精度反而干扰判断）。
 - 2.4.0：天气改 WeatherKit 同源 + 四层降级；新增「自动定位」（CLLocationManager，默认开，失败回退手动城市）；地理编码改用 Apple 地理编码（旧坐标缓存 v1→v2 清空，修同名区县串省导致预报温度离谱）；按城市请求队列与代次；体感温度用 `temperatureApparent`；图标换新（29/58/87 真 PNG）；包信息整理（`Architecture: iphoneos-arm64`）。
 - 2.3.17：删电池温度诊断入口。
 - 2.3.16：电池温度按 0.01℃ 单位重算，双键交叉校验。

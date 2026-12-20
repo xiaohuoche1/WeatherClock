@@ -16,182 +16,6 @@ static const NSTimeInterval WCSourceTimeout = 8.0;
 static NSString *const kWCDiskCacheDir = @"/var/mobile/Library/Caches/com.jiboteng.weatherclock";
 static NSString *const kWCDiskCacheFile = @"weather-cache.plist";
 
-#pragma mark - 自动定位（SpringBoard 进程内取一次坐标）
-
-/// 只负责「拿到一次经纬度」。失败/被拒都只是回调 NO，调用方自己回退到手动城市。
-@interface WCLocator : NSObject <CLLocationManagerDelegate>
-@property (nonatomic, strong) CLLocationManager *mgr;
-@property (nonatomic, copy, nullable) void (^pending)(double, double, BOOL);
-@property (nonatomic, assign) BOOL waiting;
-@property (nonatomic, strong) CLLocation *best;      // 本次等待里精度最好的一次
-@property (nonatomic, assign) NSTimeInterval startedAt;
-@property (nonatomic, assign) double lastLat;
-@property (nonatomic, assign) double lastLon;
-@property (nonatomic, assign) NSTimeInterval lastAt;
-@property (nonatomic, assign) double lastAcc;        // 上次采用的精度（米），>1500 就不复用
-+ (instancetype)shared;
-- (void)coordinateWithTimeout:(NSTimeInterval)timeout
-                   completion:(void (^)(double lat, double lon, BOOL ok))done;
-@end
-
-/// SpringBoard 里没有定位权限时用户看不到任何提示，所以把每次定位的过程写成一行字存进偏好域，
-/// 设置页「定位自检」直接读这行字，就能看出到底是没权限、还是精度太差。
-static void wc_storeFixInfo(NSString *s) {
-    NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:@"com.jiboteng.weatherclock"];
-    [d setObject:(s ?: @"") forKey:@"WCLastFixInfo"];
-    [d synchronize];
-}
-
-static NSString *wc_authName(CLAuthorizationStatus st) {
-    switch (st) {
-        case kCLAuthorizationStatusNotDetermined: return @"未决定";
-        case kCLAuthorizationStatusRestricted:    return @"受限";
-        case kCLAuthorizationStatusDenied:        return @"被拒绝";
-        case kCLAuthorizationStatusAuthorizedAlways: return @"始终允许";
-        case kCLAuthorizationStatusAuthorizedWhenInUse: return @"使用期间";
-        default: return @"未知";
-    }
-}
-
-@implementation WCLocator
-
-+ (instancetype)shared {
-    static WCLocator *s = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ s = [[WCLocator alloc] init]; });
-    return s;
-}
-
-- (CLLocationManager *)mgr {
-    if (!_mgr) {
-        _mgr = [[CLLocationManager alloc] init];
-        _mgr.delegate = self;
-        // 以前给的是「公里级」，iOS 会立刻塞一个基站/Wi-Fi 粗定位（偏差几百公里也照样回调），
-        // 卡片就会显示成隔壁省的城市。改成百米级，并且自己在回调里筛精度。
-        _mgr.desiredAccuracy = kCLLocationAccuracyHundredMeters;
-        _mgr.distanceFilter = kCLDistanceFilterNone;
-        _mgr.pausesLocationUpdatesAutomatically = NO;
-    }
-    return _mgr;
-}
-
-- (void)coordinateWithTimeout:(NSTimeInterval)timeout
-                   completion:(void (^)(double, double, BOOL))done {
-    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    // 10 分钟内复用上一次定位，避免每次呼出都唤醒 GPS（只复用精度够的那次）
-    if (self.lastAt > 0 && now - self.lastAt < 600.0 && self.lastAcc > 0 && self.lastAcc <= 1500.0 &&
-        self.lastLat != 0 && self.lastLon != 0) {
-        if (done) done(self.lastLat, self.lastLon, YES);
-        return;
-    }
-    // 同一时间只等一次，后来的直接失败回退（不让卡片卡住）
-    if (self.waiting) { if (done) done(0, 0, NO); return; }
-    self.waiting = YES;
-    self.best = nil;
-    self.startedAt = now;
-    self.pending = done;
-
-    CLAuthorizationStatus st = [CLLocationManager authorizationStatus];
-    NSString *auth = wc_authName(st);
-    if (st == kCLAuthorizationStatusDenied || st == kCLAuthorizationStatusRestricted) {
-        wc_storeFixInfo([NSString stringWithFormat:@"授权=%@（SpringBoard 没有定位权限）→ 已回退手动城市",
-                                                   auth]);
-        [self finishLat:0 lon:0 ok:NO];
-        return;
-    }
-    if (st == kCLAuthorizationStatusNotDetermined) {
-        [[self mgr] requestWhenInUseAuthorization];
-    }
-    [[self mgr] startUpdatingLocation];
-
-    NSTimeInterval wait = (timeout > 0 ? timeout : 10.0);
-    __weak typeof(self) ws = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        __strong typeof(ws) s2 = ws;
-        if (!s2 || !s2.waiting) return;
-        [s2.mgr stopUpdatingLocation];
-        // 超时但手里有一次「勉强能用」的定位（精度 ≤6km、5 分钟内）就用它，否则老实回退
-        CLLocation *b = s2.best;
-        BOOL usable = b && b.horizontalAccuracy > 0 && b.horizontalAccuracy <= 6000.0 &&
-                      fabs([b.timestamp timeIntervalSinceNow]) <= 300.0;
-        if (usable) {
-            wc_storeFixInfo([NSString stringWithFormat:@"授权=%@ 坐标=%.4f,%.4f 精度=±%.0fm 超时后采用（偏差可能较大）",
-                                                       wc_authName([CLLocationManager authorizationStatus]),
-                                                       b.coordinate.latitude, b.coordinate.longitude,
-                                                       b.horizontalAccuracy]);
-            [s2.mgr stopUpdatingLocation];
-            [s2 finishLat:b.coordinate.latitude lon:b.coordinate.longitude ok:YES];
-            s2.lastAcc = b.horizontalAccuracy;
-        } else {
-            wc_storeFixInfo([NSString stringWithFormat:@"授权=%@ 结果=超时，没有精度合格的坐标%@",
-                                                       wc_authName([CLLocationManager authorizationStatus]),
-                                                       b ? [NSString stringWithFormat:@"（最好一次 ±%.0fm）", b.horizontalAccuracy] : @""]);
-            [s2 finishLat:0 lon:0 ok:NO];
-        }
-    });
-}
-
-- (void)finishLat:(double)lat lon:(double)lon ok:(BOOL)ok {
-    if (!self.waiting) return;
-    self.waiting = NO;
-    self.best = nil;
-    void (^cb)(double, double, BOOL) = self.pending;
-    self.pending = nil;
-    if (ok) {
-        self.lastLat = lat;
-        self.lastLon = lon;
-        self.lastAt = [[NSDate date] timeIntervalSince1970];
-    }
-    if (cb) cb(lat, lon, ok);
-}
-
-- (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations {
-    if (!self.waiting) return;
-    for (CLLocation *loc in locations) {
-        if (![loc isKindOfClass:[CLLocation class]]) continue;
-        if (loc.horizontalAccuracy <= 0) continue;                       // 无效定位
-        if (fabs([loc.timestamp timeIntervalSinceNow]) > 300.0) continue; // 太旧的缓存点
-        // 精度 ≤1.5km 且是新鲜定位才当真；否则记下最好的一次继续等
-        BOOL good = (loc.horizontalAccuracy <= 1500.0);
-        if (!self.best || loc.horizontalAccuracy < self.best.horizontalAccuracy) self.best = loc;
-        if (good) {
-            NSTimeInterval cost = [[NSDate date] timeIntervalSince1970] - self.startedAt;
-            wc_storeFixInfo([NSString stringWithFormat:@"授权=%@ 坐标=%.4f,%.4f 精度=±%.0fm 用时%.1fs",
-                                                       wc_authName(manager.authorizationStatus),
-                                                       loc.coordinate.latitude, loc.coordinate.longitude,
-                                                       loc.horizontalAccuracy, cost]);
-            [manager stopUpdatingLocation];
-            [self finishLat:loc.coordinate.latitude lon:loc.coordinate.longitude ok:YES];
-            self.lastAcc = loc.horizontalAccuracy;
-            return;
-        }
-    }
-}
-
-- (void)locationManager:(CLLocationManager *)manager didFailWithError:(NSError *)error {
-    if (!self.waiting) { [manager stopUpdatingLocation]; return; }
-    // kCLErrorLocationUnknown 是「暂时定不出来」，继续等超时再决定，不要立刻判死
-    if (error.code == kCLErrorDenied) {
-        [manager stopUpdatingLocation];
-        wc_storeFixInfo([NSString stringWithFormat:@"授权=%@（系统回报定位被拒绝）→ 已回退手动城市",
-                                                   wc_authName(manager.authorizationStatus)]);
-        [self finishLat:0 lon:0 ok:NO];
-    }
-}
-
-- (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
-    CLAuthorizationStatus st = manager.authorizationStatus;
-    if (st == kCLAuthorizationStatusAuthorizedWhenInUse || st == kCLAuthorizationStatusAuthorizedAlways) {
-        if (self.waiting) [manager startUpdatingLocation];
-    } else if (st == kCLAuthorizationStatusDenied || st == kCLAuthorizationStatusRestricted) {
-        [self finishLat:0 lon:0 ok:NO];
-    }
-}
-
-@end
-
-
 #pragma mark - 城市码表（中国天气网 d1 / toy1 共用）
 
 /// WMO weather code → 中文天气词（Open-Meteo / WeatherKit 共用）
@@ -270,14 +94,8 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
 @property (nonatomic, assign) BOOL nameAmbiguous;
 @property (nonatomic, assign) BOOL provinceSpecified;
 
-/// 自动定位失败后改走手动城市链的一次性开关
-@property (nonatomic, assign) BOOL bypassAuto;
-/// 自动定位最近一次失败时间（120s 内不再等 GPS）
-@property (nonatomic, assign) NSTimeInterval autoFailAt;
-/// 定位兜底时手动城市名（用于卡片上的地名显示）
-@property (nonatomic, copy, nullable) NSString *autoFallbackCity;
+/// 手动城市名（卡片上的地名显示）
 
-- (void)fallbackFromAutoForCity:(NSString *)city generation:(NSInteger)gen;
 - (NSString *)manualCityName;
 - (NSString *)labelForCity:(NSString *)city;
 
@@ -308,9 +126,6 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
 - (void)storeCoord:(double)lat lon:(double)lon forCity:(NSString *)city;
 - (void)geocodeOne:(NSString *)city completion:(void (^)(NSDictionary *_Nullable))done;
 - (void)geocodeLegacy:(NSString *)city completion:(void (^)(NSDictionary *_Nullable))done;
-- (BOOL)autoLocationEnabled;
-- (NSString *)autoPlaceName;
-- (void)refreshAutoPlaceNameLat:(double)lat lon:(double)lon;
 @end
 
 @implementation WCDayForecast
@@ -422,9 +237,14 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
             [d setInteger:2 forKey:@"WCGeoCoordCacheVer"];
             [d synchronize];
         }
-        // 定位精度修复版本 2：旧版可能被 iOS 塞过几百公里外的粗定位，@auto 缓存留着会继续显示错的省份
-        if ([d integerForKey:@"WCAutoFixVer"] < 2) {
-            [d setInteger:2 forKey:@"WCAutoFixVer"];
+        // 自动定位已下线：把旧版留在 @auto 键下的缓存清一次，免得多余数据占地方
+        if ([d integerForKey:@"WCAutoFixVer"] < 3) {
+            [d setInteger:3 forKey:@"WCAutoFixVer"];
+            [d removeObjectForKey:@"WCAutoLocation"];
+            [d removeObjectForKey:@"WCAutoPlaceName"];
+            [d removeObjectForKey:@"WCAutoIpName"];
+            [d removeObjectForKey:@"WCLastFixInfo"];
+            [d removeObjectForKey:@"WCLastAutoFix"];
             [d synchronize];
             [self clearCacheForCity:kWCAutoCityKey];
         }
@@ -508,12 +328,6 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
     // 请求序号 +1，旧回调到达时丢弃
     NSInteger gen = [self bumpGeneration:city];
     __weak typeof(self) weakSelf = self;
-
-    // 自动定位不需要城市码，直接进主链（省一次 toy1 检索）
-    if ([self autoLocationEnabled]) {
-        [self fetchWeatherWithCodes:@[] city:city generation:gen];
-        return;
-    }
 
     [self fetchCityCodes:city completion:^(NSArray<NSString *> *codes) {
         __strong typeof(weakSelf) self_ = weakSelf;
@@ -872,12 +686,7 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
 
 #pragma mark - 取数主链（CN → itboy → Open-Meteo）
 
-/// 设置里开了「自动定位」就用手机当前位置，忽略城市列表
-- (BOOL)autoLocationEnabled {
-    return [[WCPPrefs defaults] boolForKey:@"WCAutoLocation"];
-}
-
-/// 手动模式下的城市名（城市列表第一个 / 或「天气城市」输入框）
+/// 手动城市名（城市列表第一个启用的 / 或「天气城市」输入框）
 - (NSString *)manualCityName {
     NSUserDefaults *d = [WCPPrefs defaults];
     NSArray *raw = [d arrayForKey:kWCCityList];
@@ -895,292 +704,14 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
     return [c stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
 }
 
-/// 卡片上显示的地名：自动定位用反查地名 / 兜底用手动城市名，别把 @auto 漏到界面上
+/// 卡片上显示的地名（现在只有手动城市，直接用它）
 - (NSString *)labelForCity:(NSString *)city {
-    if (![city isEqualToString:kWCAutoCityKey]) return city;
-    if (self.autoFallbackCity.length) return self.autoFallbackCity;
-    return [self autoPlaceName];
+    return city.length ? city : @"未设置城市";
 }
 
 /// 定位取不到（被拒 / 超时 / 无信号）：改用手动城市的地名，但数据仍写在 @auto 这个缓存键下
-- (void)fallbackFromAutoForCity:(NSString *)city generation:(NSInteger)gen {
-    NSString *manual = [self manualCityName];
-    if (manual.length == 0) {
-        // 没填城市：拿上次定位反查到的地名再试一次（IP 定位成功过一次就够用）
-        NSString *last = [[WCPPrefs defaults] stringForKey:@"WCAutoPlaceName"];
-        if (last.length && ![last isEqualToString:@"当前位置"]) manual = last;
-    }
-    if (manual.length == 0) {
-        // 没配城市：给个明确的失败占位，别让卡片一直停在「获取中」
-        WCCurrentCondition *p = [self placeholderWithCity:@"未设置城市"];
-        p.errorText = @"定位不可用，请到设置里填一个城市";
-        [self commitCondition:p city:city generation:gen];
-        return;
-    }
-    self.autoFallbackCity = manual;
-    __weak typeof(self) ws = self;
-    [self fetchCityCodes:manual completion:^(NSArray<NSString *> *codes) {
-        __strong typeof(ws) s = ws;
-        if (!s) return;
-        s.bypassAuto = YES;
-        [s fetchWeatherWithCodes:codes city:city generation:gen];
-    }];
-}
-
-/// 定位反查到的地名（没查到就用「当前位置」）
-- (NSString *)autoPlaceName {
-    NSUserDefaults *d = [WCPPrefs defaults];
-    NSString *n = [d stringForKey:@"WCAutoPlaceName"];
-    if (n.length) return n;
-    // 反查还没回来（SpringBoard 里 CLGeocoder 经常直接失败）时，先用 IP 给的省市名顶上，别显示「当前位置」
-    NSString *ip = [d stringForKey:@"WCAutoIpName"];
-    return ip.length ? ip : @"当前位置";
-}
-
-/// 坐标反查区县地名：优先走 HTTP 反查（SpringBoard 里 CLGeocoder 常被系统挡），拿到就写 WCAutoPlaceName
-- (void)refreshAutoPlaceNameLat:(double)lat lon:(double)lon {
-    NSString *u = [NSString stringWithFormat:
-        @"https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=%.5f&longitude=%.5f&localityLanguage=zh",
-        lat, lon];
-    __weak typeof(self) ws = self;
-    [self httpJSON:u timeout:5.0 completion:^(id json, NSError *e) {
-        __strong typeof(ws) s = ws;
-        if (!s) return;
-        NSString *name = [s districtNameFromRevGeo:json];
-        if (name.length) {
-            NSUserDefaults *d = [WCPPrefs defaults];
-            [d setObject:name forKey:@"WCAutoPlaceName"];
-            [d synchronize];
-            return;
-        }
-        [s clGeocodeNameLat:lat lon:lon];
-    }];
-}
-
-/// 从 bigdatacloud 的反查结果里挑出「市 + 区/县」
-- (NSString *)districtNameFromRevGeo:(NSDictionary *)j {
-    if (![j isKindOfClass:[NSDictionary class]]) return nil;
-    NSString *city = [j[@"city"] description];
-    if (![self isChineseText:city]) city = nil;
-    NSString *district = nil;
-    id info = j[@"localityInfo"];
-    if ([info isKindOfClass:[NSDictionary class]]) {
-        id adm = ((NSDictionary *)info)[@"administrative"];
-        if ([adm isKindOfClass:[NSArray class]]) {
-            for (id it in (NSArray *)adm) {
-                if (![it isKindOfClass:[NSDictionary class]]) continue;
-                NSString *n = [it[@"name"] description];
-                if (![self isChineseText:n]) continue;
-                if ([n hasSuffix:@"区"] || [n hasSuffix:@"县"] || [n hasSuffix:@"旗"] ||
-                    [n hasSuffix:@"市"] || [n hasSuffix:@"盟"]) {
-                    if ([n hasSuffix:@"市"] && city.length) continue;  // 地级市本身跳过
-                    district = n;
-                }
-            }
-        }
-        if (!city.length) {
-            id loc = ((NSDictionary *)info)[@"locality"];
-            NSString *ln = [loc isKindOfClass:[NSArray class]] ? [((NSArray *)loc).firstObject description] : nil;
-            if ([self isChineseText:ln]) city = ln;
-        }
-    }
-    if (!city.length) city = [j[@"principalSubdivision"] description];
-    if (![self isChineseText:city]) city = nil;
-    if (district.length && city.length && ![district isEqualToString:city] &&
-        ![district hasPrefix:city]) {
-        return [city stringByAppendingString:district];
-    }
-    return district.length ? district : city;
-}
-
-/// 兜底：Apple 自己的反查（能成功就用它，一样的区县级）
-- (void)clGeocodeNameLat:(double)lat lon:(double)lon {
-    CLLocation *loc = [[CLLocation alloc] initWithLatitude:lat longitude:lon];
-    CLGeocoder *gc = [[CLGeocoder alloc] init];
-    [gc reverseGeocodeLocation:loc completionHandler:^(NSArray<CLPlacemark *> *marks, NSError *err) {
-        CLPlacemark *p = marks.firstObject;
-        if (!p) return;
-        NSString *cityD = p.locality.length ? p.locality : @"";
-        NSString *distD = p.subLocality.length ? p.subLocality : @"";
-        NSString *area  = p.administrativeArea.length ? p.administrativeArea : @"";
-        NSString *name = nil;
-        if (distD.length && cityD.length && ![distD isEqualToString:cityD] &&
-            ![distD hasPrefix:cityD] && ![cityD hasPrefix:distD]) {
-            name = [cityD stringByAppendingString:distD];
-        } else if (distD.length) {
-            name = distD;
-        } else if (cityD.length) {
-            name = cityD;
-        } else if (area.length) {
-            name = area;
-        }
-        if ([name length]) {
-            NSUserDefaults *d = [WCPPrefs defaults];
-            [d setObject:name forKey:@"WCAutoPlaceName"];
-            [d synchronize];
-        }
-    }];
-}
-
-/// 从 IP 定位服务的返回里抠坐标 + 地名（各家字段名不同，统一在这里兼容）
-- (BOOL)parseIPGeo:(NSDictionary *)j lat:(double *)lat lon:(double *)lon name:(NSString **)name {
-    if (![j isKindOfClass:[NSDictionary class]]) return NO;
-    id st = j[@"status"];
-    if ([st isKindOfClass:[NSString class]] && ![st isEqualToString:@"success"]) return NO;
-    NSString *cc = [j[@"countryCode"] description] ?: [j[@"country_code"] description];
-    NSString *country = [j[@"country"] description];
-    BOOL cn = [cc.uppercaseString isEqualToString:@"CN"] ||
-              [country.uppercaseString isEqualToString:@"CN"] ||
-              [country containsString:@"中国"] || [country containsString:@"China"];
-    if (!cn) return NO;
-    double la = [j[@"lat"] doubleValue], lo = [j[@"lon"] doubleValue];
-    if (la == 0 && lo == 0) { la = [j[@"latitude"] doubleValue]; lo = [j[@"longitude"] doubleValue]; }
-    if (la == 0 && lo == 0) {
-        // ipinfo.io 给的是 "loc":"39.3312,112.4321"
-        NSString *loc = [j[@"loc"] description];
-        NSArray *parts = [loc componentsSeparatedByString:@","];
-        if (parts.count == 2) { la = [parts[0] doubleValue]; lo = [parts[1] doubleValue]; }
-    }
-    if (la == 0 || lo == 0) return NO;
-    if (la < -90 || la > 90 || lo < -180 || lo > 180) return NO;
-    if (lat) *lat = la;
-    if (lon) *lon = lo;
-    if (name) {
-        NSString *city = [j[@"city"] description];
-        NSString *region = [j[@"regionName"] description] ?: [j[@"region"] description];
-        NSString *nm = nil;
-        if (city.length && region.length) nm = [NSString stringWithFormat:@"%@·%@", region, city];
-        else nm = city.length ? city : region;
-        // 有的源给英文（Shanxi / Shuozhou），英文名宁可不显示，交给后面的中文反查
-        if (name) *name = [self isChineseText:nm] ? nm : nil;
-    }
-    return YES;
-}
-
-/// IP 定位：SpringBoard 拿不到定位权限时用它顶上（城市级精度，不需要任何授权）
-/// 多个源并行问，谁先给出中国坐标就用谁；6 秒还没结果就用上次成功过的坐标。
-- (void)ipLocateWithCompletion:(void (^)(double lat, double lon, NSString *name, BOOL ok))done {
-    NSArray<NSString *> *urls = @[
-        @"https://api.ip.sb/geoip",
-        @"https://ipapi.co/json/",
-        @"https://ipinfo.io/json",
-        @"http://ip-api.com/json/?lang=zh-CN&fields=status,country,countryCode,regionName,city,lat,lon",
-    ];
-    __weak typeof(self) ws = self;
-    __block BOOL finished = NO;
-    __block NSUInteger pending = urls.count;
-
-    void (^finishOK)(double, double, NSString *) = ^(double la, double lo, NSString *nm) {
-        if (finished) return;
-        finished = YES;
-        NSUserDefaults *d = [WCPPrefs defaults];
-        [d setObject:@{@"lat": @(la), @"lon": @(lo), @"name": (nm ?: @""),
-                       @"at": @([[NSDate date] timeIntervalSince1970])}
-              forKey:@"WCLastAutoFix"];
-        if (nm.length) [d setObject:nm forKey:@"WCAutoIpName"];
-        [d synchronize];
-        if (done) done(la, lo, nm, YES);
-    };
-    void (^finishFail)(void) = ^{
-        if (finished) return;
-        finished = YES;
-        if (done) done(0, 0, nil, NO);
-    };
-
-    for (NSString *u in urls) {
-        [self httpJSON:u timeout:4.0 completion:^(id json, NSError *e) {
-            __strong typeof(ws) s = ws;
-            if (!s) return;
-            double la = 0, lo = 0;
-            NSString *nm = nil;
-            if (!finished && [s parseIPGeo:json lat:&la lon:&lo name:&nm]) {
-                wc_storeFixInfo([NSString stringWithFormat:@"IP定位 %@ 坐标=%.4f,%.4f（城市级，精度约 5-50km，只到市/区）",
-                                                           nm.length ? nm : @"中国", la, lo]);
-                finishOK(la, lo, nm);
-                return;
-            }
-            pending--;
-            if (pending == 0) finishFail();
-        }];
-    }
-
-    __weak typeof(self) wsf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        __strong typeof(wsf) s = wsf;
-        if (!s || finished) return;
-        id f = [[WCPPrefs defaults] objectForKey:@"WCLastAutoFix"];
-        if ([f isKindOfClass:[NSDictionary class]]) {
-            double la = [f[@"lat"] doubleValue], lo = [f[@"lon"] doubleValue];
-            double at = [f[@"at"] doubleValue];
-            if (la != 0 && lo != 0 && at > 0 &&
-                [[NSDate date] timeIntervalSince1970] - at < 24 * 3600.0) {
-                NSString *nm = [f[@"name"] description];
-                if (finished) return;
-                finished = YES;
-                wc_storeFixInfo([NSString stringWithFormat:@"IP 源都没回，用上次成功坐标 %.4f,%.4f（%@）",
-                                                           la, lo, nm.length ? nm : @"中国"]);
-                if (done) done(la, lo, nm, YES);
-                return;
-            }
-        }
-        finishFail();
-    });
-}
-
-/// 自动定位取坐标：SpringBoard 自己的定位（越狱机上常被系统拒绝）→ IP 定位（无需权限，到市/区）
-- (void)resolveAutoCoordinate:(void (^)(double lat, double lon, NSString *src, BOOL ok))done {
-    __weak typeof(self) ws = self;
-    [[WCLocator shared] coordinateWithTimeout:2.5 completion:^(double lat, double lon, BOOL ok) {
-        __strong typeof(ws) s = ws;
-        if (!s) return;
-        if (ok) { if (done) done(lat, lon, @"GPS", YES); return; }
-        [s ipLocateWithCompletion:^(double ilat, double ilon, NSString *name, BOOL iok) {
-            if (iok) { if (done) done(ilat, ilon, name ?: @"IP", YES); return; }
-            if (done) done(0, 0, nil, NO);
-        }];
-    }];
-}
-
-
 - (void)fetchWeatherWithCodes:(NSArray<NSString *> *)codes city:(NSString *)city generation:(NSInteger)gen {
     NSMutableArray<NSString *> *mut = [NSMutableArray arrayWithArray:[self expandCandidates:codes]];
-
-    // ⓪ 自动定位：直接拿当前坐标打 WeatherKit，取不到就回退手动城市
-    if ([self autoLocationEnabled] && !self.bypassAuto) {
-        // 刚失败过：2 分钟内不再等 GPS，直接用手动城市，避免每次都卡 8 秒
-        if (self.autoFailAt > 0 && [[NSDate date] timeIntervalSince1970] - self.autoFailAt < 120.0) {
-            [self fallbackFromAutoForCity:city generation:gen];
-            return;
-        }
-        __weak typeof(self) wSelf = self;
-        [self resolveAutoCoordinate:^(double lat, double lon, NSString *src, BOOL ok) {
-            __strong typeof(wSelf) s0 = wSelf;
-            if (!s0) return;
-            if (!ok) {
-                s0.autoFailAt = [[NSDate date] timeIntervalSince1970];
-                [s0 fallbackFromAutoForCity:city generation:gen];
-                return;
-            }
-            [s0 refreshAutoPlaceNameLat:lat lon:lon];
-            [[WCWeatherKitClient shared] requestForLatitude:lat longitude:lon
-                                                 completion:^(WCCurrentCondition *c, NSError *e) {
-                __strong typeof(wSelf) s1 = wSelf;
-                if (!s1) return;
-                if (c && c.conditionText.length && ![c.conditionText isEqualToString:@"--"]) {
-                    s1.autoFailAt = 0;
-                    c.locationName = [s1 autoPlaceName];
-                    [s1 commitCondition:c city:city generation:gen];
-                    return;
-                }
-                s1.autoFailAt = [[NSDate date] timeIntervalSince1970];
-                [s1 fallbackFromAutoForCity:city generation:gen];
-            }];
-        }];
-        return;
-    }
-    // 走的就是「定位失败后的手动兜底」，用完立刻复位，别拖累下一次
-    self.bypassAuto = NO;
 
     // ① 首选：系统天气同源（Apple WeatherKit）。先把城市解成坐标（有缓存秒出）
     __weak typeof(self) weakSelf = self;

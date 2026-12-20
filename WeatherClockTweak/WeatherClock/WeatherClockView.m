@@ -2218,8 +2218,6 @@ static NSString *wc_currentSolarTerm(NSDate *now) {
 
 /// 轮播城市：按启用顺序取第 idx 个，越界就用第一个
 - (NSString *)wc_cityForIndex:(NSInteger)idx {
-    // 自动定位：忽略城市列表，统一用定位键（WeatherManager 内部换成当前坐标）
-    if ([WCPPrefs boolForKey:@"WCAutoLocation" default:NO]) return kWCAutoCityKey;
     NSArray<NSString *> *cities = [self wc_enabledCities];
     if (cities.count == 0) return @"";
     if (idx < 0) idx = 0;
@@ -2228,13 +2226,6 @@ static NSString *wc_currentSolarTerm(NSDate *now) {
 }
 
 - (void)wc_startRotationIfNeeded {
-    // 自动定位时只有「当前位置」一个点，轮播直接停掉
-    if ([WCPPrefs boolForKey:@"WCAutoLocation" default:NO]) {
-        [self wc_stopRotation];
-        self.rotateIndex = 0;
-        self.activeWeatherCity = kWCAutoCityKey;
-        return;
-    }
     BOOL on = [WCPPrefs boolForKey:kWCWeatherRotate default:NO];
     NSInteger sec = [WCPPrefs integerForKey:kWCWeatherRotateSec default:20];
     if (sec < 5) sec = 5;

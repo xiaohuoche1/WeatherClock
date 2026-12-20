@@ -417,7 +417,7 @@ static NSString *WCBundleVersion(void) {
     NSString *msg =
         @"这次天气整个换了一批数据：直接接苹果系统「天气」App 的同源数据（WeatherKit），"
         @"实时温度、体感温度、小时级天气、降水概率都跟系统天气一致，城市也不用再填城市码。\n\n"
-        @"另外新增「自动定位」：默认打开，按手机当前坐标取天气，在「🌤️ 天气」里可以关掉改回手动城市。"
+        @"天气城市固定在「🌤️ 天气」的「天气城市/管理城市列表」里填写，自动定位与定位自检已下线。"
         @"（首次会问一次定位权限，拒绝也能用，只是回到手动城市。）\n\n"
         @"⚠️ 唯一要记住的一件事：这份数据靠系统天气的令牌，苹果大约 30 天换一次。\n"
         @"所以请每个月打开一次系统「天气」App，滑到你的城市看一眼就行，令牌会自动续上——"
@@ -443,35 +443,6 @@ static NSString *WCBundleVersion(void) {
     NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:kWCSuiteName];
     [d setBool:YES forKey:@"WCUpdateTip240Shown"];
     [d synchronize];
-}
-
-/// 「定位自检」：SpringBoard 里定位失败是静默的（没有系统弹窗），所以把上次定位的过程显示出来
-- (void)locatorDiag {
-    if ([self presentedViewController]) return;
-    NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:kWCSuiteName];
-    NSString *info = [d objectForKey:@"WCLastFixInfo"];
-    NSString *place = [d objectForKey:@"WCAutoPlaceName"];
-    BOOL autoOn = [d objectForKey:@"WCAutoLocation"] ? [d boolForKey:@"WCAutoLocation"] : YES;
-    NSString *city = [d objectForKey:@"WCWeatherCity"];
-    NSMutableString *msg = [NSMutableString string];
-    [msg appendFormat:@"上次取坐标：%@\n\n", info.length ? info
-        : @"还没有记录（装上这版后，第一次呼出卡片时才会写一条）"];
-    [msg appendFormat:@"卡片地名：%@\n\n", place.length ? place : @"（空）"];
-    [msg appendFormat:@"当前模式：%@\n", autoOn ? @"自动定位（失败自动回退下面的城市）"
-                                              : @"手动城市"];
-    [msg appendFormat:@"手动城市：%@\n\n", city.length ? city : @"（没填）"];
-    [msg appendString:
-        @"取坐标顺序：① SpringBoard 自己的定位（越狱机上系统不给系统进程弹权限框，通常直接拒绝）→ "
-        @"② IP 定位（不需要任何权限，精度到市/区，坐标取城区中心）→ ③ 手动城市。\n\n"
-        @"卡片地名的区/县是用坐标反查出来的；要精确到自己所在的某个县，把「自动定位」关掉、"
-        @"在「管理城市列表」里填那个区县最准。"];
-    UIAlertController *al = [UIAlertController alertControllerWithTitle:@"定位自检"
-                                                              message:msg
-                                                       preferredStyle:UIAlertControllerStyleAlert];
-    [al addAction:[UIAlertAction actionWithTitle:@"知道了"
-                                           style:UIAlertActionStyleDefault
-                                         handler:^(UIAlertAction *a) { }]];
-    [self presentViewController:al animated:YES completion:nil];
 }
 
 /// 「关于」里的入口：随时再看，不影响「不再提示」状态

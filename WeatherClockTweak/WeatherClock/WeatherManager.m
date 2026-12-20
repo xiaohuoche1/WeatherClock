@@ -906,6 +906,11 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
 - (void)fallbackFromAutoForCity:(NSString *)city generation:(NSInteger)gen {
     NSString *manual = [self manualCityName];
     if (manual.length == 0) {
+        // 没填城市：拿上次定位反查到的地名再试一次（IP 定位成功过一次就够用）
+        NSString *last = [[WCPPrefs defaults] stringForKey:@"WCAutoPlaceName"];
+        if (last.length && ![last isEqualToString:@"当前位置"]) manual = last;
+    }
+    if (manual.length == 0) {
         // 没配城市：给个明确的失败占位，别让卡片一直停在「获取中」
         WCCurrentCondition *p = [self placeholderWithCity:@"未设置城市"];
         p.errorText = @"定位不可用，请到设置里填一个城市";
@@ -965,11 +970,18 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
     if ([st isKindOfClass:[NSString class]] && ![st isEqualToString:@"success"]) return NO;
     NSString *cc = [j[@"countryCode"] description] ?: [j[@"country_code"] description];
     NSString *country = [j[@"country"] description];
-    BOOL cn = [cc.uppercaseString isEqualToString:@"CN"] || [country containsString:@"中国"] ||
-              [country containsString:@"China"];
+    BOOL cn = [cc.uppercaseString isEqualToString:@"CN"] ||
+              [country.uppercaseString isEqualToString:@"CN"] ||
+              [country containsString:@"中国"] || [country containsString:@"China"];
     if (!cn) return NO;
     double la = [j[@"lat"] doubleValue], lo = [j[@"lon"] doubleValue];
     if (la == 0 && lo == 0) { la = [j[@"latitude"] doubleValue]; lo = [j[@"longitude"] doubleValue]; }
+    if (la == 0 && lo == 0) {
+        // ipinfo.io 给的是 "loc":"39.3312,112.4321"
+        NSString *loc = [j[@"loc"] description];
+        NSArray *parts = [loc componentsSeparatedByString:@","];
+        if (parts.count == 2) { la = [parts[0] doubleValue]; lo = [parts[1] doubleValue]; }
+    }
     if (la == 0 || lo == 0) return NO;
     if (la < -90 || la > 90 || lo < -180 || lo > 180) return NO;
     if (lat) *lat = la;
@@ -984,39 +996,79 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
 }
 
 /// IP 定位：SpringBoard 拿不到定位权限时用它顶上（城市级精度，不需要任何授权）
+/// 多个源并行问，谁先给出中国坐标就用谁；6 秒还没结果就用上次成功过的坐标。
 - (void)ipLocateWithCompletion:(void (^)(double lat, double lon, NSString *name, BOOL ok))done {
     NSArray<NSString *> *urls = @[
-        @"http://ip-api.com/json/?lang=zh-CN&fields=status,country,countryCode,regionName,city,lat,lon",
         @"https://api.ip.sb/geoip",
         @"https://ipapi.co/json/",
+        @"https://ipinfo.io/json",
+        @"http://ip-api.com/json/?lang=zh-CN&fields=status,country,countryCode,regionName,city,lat,lon",
     ];
-    [self ipTryIndex:0 urls:urls done:done];
-}
-
-- (void)ipTryIndex:(NSUInteger)i
-              urls:(NSArray<NSString *> *)urls
-              done:(void (^)(double lat, double lon, NSString *name, BOOL ok))done {
-    if (i >= urls.count) { if (done) done(0, 0, nil, NO); return; }
     __weak typeof(self) ws = self;
-    [self httpJSON:urls[i] timeout:5.0 completion:^(id json, NSError *e) {
-        __strong typeof(ws) s = ws;
-        if (!s) { if (done) done(0, 0, nil, NO); return; }
-        double la = 0, lo = 0;
-        NSString *nm = nil;
-        if ([s parseIPGeo:json lat:&la lon:&lo name:&nm]) {
-            wc_storeFixInfo([NSString stringWithFormat:@"IP定位 %@ 坐标=%.4f,%.4f（城市级，精度约 5-50km，只到市/区）",
-                                                       nm.length ? nm : @"中国", la, lo]);
-            if (done) done(la, lo, nm, YES);
-            return;
+    __block BOOL finished = NO;
+    __block NSUInteger pending = urls.count;
+
+    void (^finishOK)(double, double, NSString *) = ^(double la, double lo, NSString *nm) {
+        if (finished) return;
+        finished = YES;
+        NSUserDefaults *d = [WCPPrefs defaults];
+        [d setObject:@{@"lat": @(la), @"lon": @(lo), @"name": (nm ?: @""),
+                       @"at": @([[NSDate date] timeIntervalSince1970])}
+              forKey:@"WCLastAutoFix"];
+        [d synchronize];
+        if (done) done(la, lo, nm, YES);
+    };
+    void (^finishFail)(void) = ^{
+        if (finished) return;
+        finished = YES;
+        if (done) done(0, 0, nil, NO);
+    };
+
+    for (NSString *u in urls) {
+        [self httpJSON:u timeout:4.0 completion:^(id json, NSError *e) {
+            __strong typeof(ws) s = ws;
+            if (!s) return;
+            double la = 0, lo = 0;
+            NSString *nm = nil;
+            if (!finished && [s parseIPGeo:json lat:&la lon:&lo name:&nm]) {
+                wc_storeFixInfo([NSString stringWithFormat:@"IP定位 %@ 坐标=%.4f,%.4f（城市级，精度约 5-50km，只到市/区）",
+                                                           nm.length ? nm : @"中国", la, lo]);
+                finishOK(la, lo, nm);
+                return;
+            }
+            pending--;
+            if (pending == 0) finishFail();
+        }];
+    }
+
+    __weak typeof(self) wsf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        __strong typeof(wsf) s = wsf;
+        if (!s || finished) return;
+        id f = [[WCPPrefs defaults] objectForKey:@"WCLastAutoFix"];
+        if ([f isKindOfClass:[NSDictionary class]]) {
+            double la = [f[@"lat"] doubleValue], lo = [f[@"lon"] doubleValue];
+            double at = [f[@"at"] doubleValue];
+            if (la != 0 && lo != 0 && at > 0 &&
+                [[NSDate date] timeIntervalSince1970] - at < 24 * 3600.0) {
+                NSString *nm = [f[@"name"] description];
+                if (finished) return;
+                finished = YES;
+                wc_storeFixInfo([NSString stringWithFormat:@"IP 源都没回，用上次成功坐标 %.4f,%.4f（%@）",
+                                                           la, lo, nm.length ? nm : @"中国"]);
+                if (done) done(la, lo, nm, YES);
+                return;
+            }
         }
-        [s ipTryIndex:i + 1 urls:urls done:done];
-    }];
+        finishFail();
+    });
 }
 
 /// 自动定位取坐标：SpringBoard 自己的定位（越狱机上常被系统拒绝）→ IP 定位（无需权限，到市/区）
 - (void)resolveAutoCoordinate:(void (^)(double lat, double lon, NSString *src, BOOL ok))done {
     __weak typeof(self) ws = self;
-    [[WCLocator shared] coordinateWithTimeout:4.0 completion:^(double lat, double lon, BOOL ok) {
+    [[WCLocator shared] coordinateWithTimeout:2.5 completion:^(double lat, double lon, BOOL ok) {
         __strong typeof(ws) s = ws;
         if (!s) return;
         if (ok) { if (done) done(lat, lon, @"GPS", YES); return; }

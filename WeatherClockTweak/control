@@ -1,6 +1,6 @@
 Package: com.jiboteng.weatherclock
 Name: 时间卡片
-Version: 2.4.0
+Version: 2.4.1
 Architecture: iphoneos-arm64
 Section: Tweaks
 Depends: mobilesubstrate, firmware (>= 15.0)
@@ -14,4 +14,5 @@ Description: 点状态栏时间块弹出天气时钟卡片，也可以从灵动�
  系统：实时网速、充电功率 / 剩余时间 / 电流、充电曲线、电池温度与循环次数、开机时长、存储与内存。
  外观：主题预设（含液态玻璃）、时段自动换肤、天气氛围动效、边框跑马灯、行顺序与配色自定义。
  其它：节假日与自定义纪念日倒计时、灵动岛歌词、方案预设与设置备份。
+ 2.4.1：修复同名区县串省造成的温度异常（改 Apple 地理编码并清旧坐标缓存），下线自动定位与定位自检，天气只按设置里填写的城市取。
  适配 iOS 15.0–17.3.1，提供无根（rootless）与隐根（roothide）两种安装包。作者：季伯腾

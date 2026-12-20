@@ -387,10 +387,10 @@ static NSString *WCBundleVersion(void) {
     [super viewDidAppear:animated];
     NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:kWCSuiteName];
 
-    // 2.4.0 更新说明：优先弹一次，讲清「每月开一次系统天气」这件事
+    // 2.4.1 更新说明：优先弹一次，讲清「温度异常已修 + 每月开一次系统天气」
     if (!sUpdateTipCheckedThisRun) {
         sUpdateTipCheckedThisRun = YES;
-        if (![d boolForKey:@"WCUpdateTip240Shown"]) {
+        if (![d boolForKey:@"WCUpdateTip241Shown"]) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
                            dispatch_get_main_queue(), ^{
                 if (self.view.window) [self showUpdateTip];
@@ -411,21 +411,25 @@ static NSString *WCBundleVersion(void) {
 
 #pragma mark - 热区说明
 
-/// 2.4.0 更新说明：进设置页弹一次；「关于」里留了入口可随时再看
+/// 2.4.1 更新说明：进设置页弹一次；「关于」里留了入口可随时再看
 - (void)showUpdateTip {
     if ([self presentedViewController]) return;
     NSString *msg =
-        @"这次天气整个换了一批数据：直接接苹果系统「天气」App 的同源数据（WeatherKit），"
-        @"实时温度、体感温度、小时级天气、降水概率都跟系统天气一致，城市也不用再填城市码。\n\n"
-        @"天气城市固定在「🌤️ 天气」的「天气城市/管理城市列表」里填写，自动定位与定位自检已下线。"
-        @"（首次会问一次定位权限，拒绝也能用，只是回到手动城市。）\n\n"
-        @"⚠️ 唯一要记住的一件事：这份数据靠系统天气的令牌，苹果大约 30 天换一次。\n"
-        @"所以请每个月打开一次系统「天气」App，滑到你的城市看一眼就行，令牌会自动续上——"
-        @"插件不用重装、也不用更新版本。\n\n"
-        @"忘了打开也不影响用：会自动退回中国天气网等国内源，照样有天气，只是体感温度和小时数据会糙一点，"
-        @"AQI 也只有走国内源时才显示。\n\n"
-        @"卡片天气长时间不更新时，先打开系统「天气」看一眼，再重新呼出卡片即可。";
-    UIAlertController *al = [UIAlertController alertControllerWithTitle:@"2.4.0 更新：天气接苹果同源"
+        @"这次主要修的是「天气温度明显不对」：老版本把城市名转成拼音丢给国外的地理编码去找坐标，同名区县会串到别的省\n"
+        @"（比如朔州解到河北晋州），坐标一错，温度就能差十几度。现在改用 Apple 自己的地理编码，\n"
+        @"并把之前存错的坐标缓存整批清掉，装完第一次取数就是对的。\n"
+        @"\n"
+        @"同时「自动定位」和「定位自检」已经整个下线：越狱机上 SpringBoard 拿不到系统定位授权，\n"
+        @"自动定位只能退到 IP 级，反而把地名和温度带偏。天气只按「🌤️ 天气」里填的城市取：\n"
+        @"· 天气城市：填 朔州 / 山西朔州，区县可直接填 怀仁、应县、平鲁区；\n"
+        @"· 同名区县写「广东白云区」，或 9 位城市码（广州白云区 101280110）；\n"
+        @"· 城市多了进「管理城市列表」增删、拖动排序、单独开关。\n"
+        @"\n"
+        @"⚠️ 天气接的是苹果系统天气同源（WeatherKit），令牌约 30 天过期，所以请每个月打开一次系统\n"
+        @"「天气」App、滑到你的城市看一眼，令牌会自动续上 —— 插件不用重装，也不用更新版本。\n"
+        @"\n"
+        @"忘了开也不影响用：会自动退回中国天气网等国内源，照样有天气，只是体感温度和小时数据会糙一点。";
+    UIAlertController *al = [UIAlertController alertControllerWithTitle:@"2.4.1 更新：修天气温度异常"
                                                               message:msg
                                                        preferredStyle:UIAlertControllerStyleAlert];
     [al addAction:[UIAlertAction actionWithTitle:@"明白，不再提示"
@@ -441,6 +445,7 @@ static NSString *WCBundleVersion(void) {
 
 - (void)markUpdateTipShown {
     NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:kWCSuiteName];
+    [d setBool:YES forKey:@"WCUpdateTip241Shown"];
     [d setBool:YES forKey:@"WCUpdateTip240Shown"];
     [d synchronize];
 }

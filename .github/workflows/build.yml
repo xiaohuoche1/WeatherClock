@@ -15,7 +15,7 @@ jobs:
 
     env:
       SCHEME: ${{ matrix.scheme }}
-      PKGVER: 2.4.0
+      PKGVER: 2.4.1
       SPONSOR_QR: "wxp://f2f0WnVHiohsVTW9ZYRp63RtucPbTM4RA6mlmzZk3cMfgeM"
 
     steps:

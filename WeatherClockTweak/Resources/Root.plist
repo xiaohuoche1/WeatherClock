@@ -753,7 +753,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>城市可以写「朔州」「山西朔州」；同名区县写「广东白云区」或 9 位城市码（广州白云区 101280110）。城市多时进「管理城市列表」统一维护：增删、拖动排序、每个城市单独开关，轮播按那里的顺序走。</string>
+			<string>「自动定位」打开后按手机当前坐标取天气，城市列表与轮播暂时失效（想固定看某个城市就关掉它）。关掉后按下面填的城市取：城市可以写「朔州」「山西朔州」；同名区县写「广东白云区」或 9 位城市码（广州白云区 101280110）。城市多时进「管理城市列表」统一维护：增删、拖动排序、每个城市单独开关，轮播按那里的顺序走。</string>
 			<key>label</key>
 			<string>🌤️ 天气</string>
 		</dict>
@@ -768,6 +768,18 @@
 			<string>WCShowWeather</string>
 			<key>label</key>
 			<string>天气预报</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.jiboteng.weatherclock</string>
+			<key>key</key>
+			<string>WCAutoLocation</string>
+			<key>label</key>
+			<string>自动定位（用手机当前位置）</string>
 		</dict>
 		<dict>
 			<key>cell</key>

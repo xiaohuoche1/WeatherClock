@@ -2,6 +2,9 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+/// 「自动定位」模式的缓存键（不是真实城市名）
+extern NSString *const kWCAutoCityKey;
+
 /// 数据源
 typedef NS_ENUM(NSInteger, WCWeatherSource) {
     WCWeatherSourceAuto = 0,   // 自动：Apple → CN(d1) → itboy → Open-Meteo

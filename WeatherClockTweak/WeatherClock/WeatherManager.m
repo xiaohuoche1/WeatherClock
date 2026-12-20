@@ -958,20 +958,6 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
     }];
 }
 
-/// 系统天气 App 里同步过来的坐标（由 WeatherClockWeatherBridge 写进同一偏好域）
-- (BOOL)bridgeFixLat:(double *)outLat lon:(double *)outLon age:(NSTimeInterval *)outAge {
-    id f = [[WCPPrefs defaults] objectForKey:@"WCWeatherAppFix"];
-    if (![f isKindOfClass:[NSDictionary class]]) return NO;
-    double lat = [f[@"lat"] doubleValue], lon = [f[@"lon"] doubleValue];
-    double acc = [f[@"acc"] doubleValue], at = [f[@"at"] doubleValue];
-    if (lat == 0 || lon == 0 || acc <= 0 || acc > 1500) return NO;
-    if (at <= 0) return NO;
-    if (outLat) *outLat = lat;
-    if (outLon) *outLon = lon;
-    if (outAge) *outAge = [[NSDate date] timeIntervalSince1970] - at;
-    return YES;
-}
-
 /// 从 IP 定位服务的返回里抠坐标 + 地名（各家字段名不同，统一在这里兼容）
 - (BOOL)parseIPGeo:(NSDictionary *)j lat:(double *)lat lon:(double *)lon name:(NSString **)name {
     if (![j isKindOfClass:[NSDictionary class]]) return NO;
@@ -1027,30 +1013,15 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
     }];
 }
 
-/// 自动定位取坐标的完整顺序：GPS → 系统天气 App 带过来的点（6 小时内）→ IP 定位 → 失败
+/// 自动定位取坐标：SpringBoard 自己的定位（越狱机上常被系统拒绝）→ IP 定位（无需权限，到市/区）
 - (void)resolveAutoCoordinate:(void (^)(double lat, double lon, NSString *src, BOOL ok))done {
     __weak typeof(self) ws = self;
     [[WCLocator shared] coordinateWithTimeout:4.0 completion:^(double lat, double lon, BOOL ok) {
         __strong typeof(ws) s = ws;
         if (!s) return;
         if (ok) { if (done) done(lat, lon, @"GPS", YES); return; }
-        double blat = 0, blon = 0;
-        NSTimeInterval bage = 0;
-        BOOL hasBridge = [s bridgeFixLat:&blat lon:&blon age:&bage];
-        if (hasBridge && bage >= 0 && bage < 6 * 3600.0) {
-            wc_storeFixInfo([NSString stringWithFormat:@"用系统天气 App 同步的坐标 %.4f,%.4f（%.0f 分钟前）",
-                                                       blat, blon, bage / 60.0]);
-            if (done) done(blat, blon, @"天气App", YES);
-            return;
-        }
         [s ipLocateWithCompletion:^(double ilat, double ilon, NSString *name, BOOL iok) {
             if (iok) { if (done) done(ilat, ilon, name ?: @"IP", YES); return; }
-            if (hasBridge) {
-                wc_storeFixInfo([NSString stringWithFormat:@"用系统天气 App 同步的坐标 %.4f,%.4f（%.1f 天前，可能已过期）",
-                                                           blat, blon, bage / 86400.0]);
-                if (done) done(blat, blon, @"天气App", YES);
-                return;
-            }
             if (done) done(0, 0, nil, NO);
         }];
     }];

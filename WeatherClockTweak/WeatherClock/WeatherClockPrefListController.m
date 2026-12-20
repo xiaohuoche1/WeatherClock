@@ -451,23 +451,20 @@ static NSString *WCBundleVersion(void) {
     NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:kWCSuiteName];
     NSString *info = [d objectForKey:@"WCLastFixInfo"];
     NSString *place = [d objectForKey:@"WCAutoPlaceName"];
-    NSString *bridge = [d objectForKey:@"WCWeatherAppFixInfo"];
     BOOL autoOn = [d objectForKey:@"WCAutoLocation"] ? [d boolForKey:@"WCAutoLocation"] : YES;
     NSString *city = [d objectForKey:@"WCWeatherCity"];
     NSMutableString *msg = [NSMutableString string];
     [msg appendFormat:@"上次取坐标：%@\n\n", info.length ? info
         : @"还没有记录（装上这版后，第一次呼出卡片时才会写一条）"];
-    [msg appendFormat:@"天气 App 同步：%@\n\n", bridge.length ? bridge
-        : @"还没有（打开一次系统「天气」App，它会把精确坐标同步过来）"];
     [msg appendFormat:@"卡片地名：%@\n\n", place.length ? place : @"（空）"];
     [msg appendFormat:@"当前模式：%@\n", autoOn ? @"自动定位（失败自动回退下面的城市）"
                                               : @"手动城市"];
     [msg appendFormat:@"手动城市：%@\n\n", city.length ? city : @"（没填）"];
     [msg appendString:
-        @"取坐标顺序：① SpringBoard 自己的定位（越狱机上通常被系统拒绝，属正常）→ "
-        @"② 「天气」App 同步过来的精确坐标（打开天气 App 后 6 小时内有效，能精确到区/县）→ "
-        @"③ IP 定位（无需权限，但只到市/区，温度会有 1–3 度偏差）→ ④ 手动城市。\n\n"
-        @"想让自动定位显示到「朔城区」这种区县，就打开一次系统天气 App 再呼出卡片。"];
+        @"取坐标顺序：① SpringBoard 自己的定位（越狱机上系统不给系统进程弹权限框，通常直接拒绝）→ "
+        @"② IP 定位（不需要任何权限，精度到市/区，坐标取城区中心）→ ③ 手动城市。\n\n"
+        @"卡片地名的区/县是用坐标反查出来的；要精确到自己所在的某个县，把「自动定位」关掉、"
+        @"在「管理城市列表」里填那个区县最准。"];
     UIAlertController *al = [UIAlertController alertControllerWithTitle:@"定位自检"
                                                               message:msg
                                                        preferredStyle:UIAlertControllerStyleAlert];

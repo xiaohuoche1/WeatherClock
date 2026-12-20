@@ -32,16 +32,6 @@ WeatherClock_LIBRARIES = sqlite3
 WeatherClock_LDFLAGS = -Wl,-fixup_chains
 WeatherClock_CFLAGS = -fobjc-arc -fno-exceptions -fno-rtti -Wno-unused-parameter -Wno-deprecated-declarations -Wno-unused-function
 
-# ---- tweak 实例：注入「天气」App，借它的定位授权同步一次精确坐标 ----
-# SpringBoard 侧拿不到定位权限（系统不给系统进程弹权限框），只能退到 IP 级；
-# 天气 App 有授权，把它的定位写进同一偏好域，SB 侧读到就能精确到区县。
-TWEAK_NAME = WeatherClockWeatherBridge
-WeatherClockWeatherBridge_FILES = WeatherClock/WCWeatherBridge.m
-WeatherClockWeatherBridge_FRAMEWORKS = Foundation CoreLocation
-WeatherClockWeatherBridge_CFLAGS = -fobjc-arc -fno-exceptions -fno-rtti -Wno-unused-parameter -Wno-deprecated-declarations
-WeatherClockWeatherBridge_LDFLAGS = -Wl,-fixup_chains
-include $(THEOS_MAKE_PATH)/tweak.mk
-
 # ---- preference bundle 实例：设置面板控制器二进制 ----
 BUNDLE_NAME = WeatherClockPrefs
 WeatherClockPrefs_FILES = WeatherClock/WeatherClockPrefListController.m WeatherClock/WCRowOrderController.m WeatherClock/WCCityListController.m WeatherClock/WCCardDragController.m

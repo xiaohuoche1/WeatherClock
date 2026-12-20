@@ -11,6 +11,7 @@ static const NSInteger kWCMaxCities = 8;
 @interface WCCityListController () <UITableViewDataSource, UITableViewDelegate, UIAlertViewDelegate>
 @property (nonatomic, strong) UITableView *table;
 @property (nonatomic, strong) NSMutableArray<NSMutableDictionary *> *cities;
+@property (nonatomic, assign) UIBarButtonItem *navEditItem;
 @end
 
 @implementation WCCityListController
@@ -71,23 +72,49 @@ static const NSInteger kWCMaxCities = 8;
     [self.view addSubview:tv];
     self.table = tv;
 
-    self.navigationItem.rightBarButtonItem =
+    UIBarButtonItem *add =
         [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
-                                                     target:self
-                                                     action:@selector(addCity)];
-    self.navigationItem.leftBarButtonItem =
+                                                      target:self
+                                                      action:@selector(addCity)];
+    UIBarButtonItem *edit =
         [[UIBarButtonItem alloc] initWithTitle:@"编辑"
-                                         style:UIBarButtonItemStylePlain
-                                        target:self
-                                        action:@selector(toggleEditing)];
+                                        style:UIBarButtonItemStylePlain
+                                       target:self
+                                       action:@selector(toggleEditing)];
+    self.navEditItem = edit;
+    // 编辑挪到右边和「+」并排，左边留给系统返回按钮，别再被编辑按钮顶掉
+    self.navigationItem.rightBarButtonItems = @[add, edit];
 
     [self loadCities];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    // 被 push 上来时导航栏自带返回；如果是单独弹出（没有上一页），补一个「关闭」
+    BOOL pushed = self.navigationController.viewControllers.count > 1;
+    if (!pushed && !self.navigationItem.leftBarButtonItem) {
+        self.navigationItem.leftBarButtonItem =
+            [[UIBarButtonItem alloc] initWithTitle:@"关闭"
+                                             style:UIBarButtonItemStylePlain
+                                            target:self
+                                            action:@selector(closeSelf)];
+    }
+}
+
+- (void)closeSelf {
+    if (self.navigationController.viewControllers.count > 1) {
+        [self.navigationController popViewControllerAnimated:YES];
+    } else if (self.navigationController) {
+        [self.navigationController dismissViewControllerAnimated:YES completion:nil];
+    } else {
+        [self dismissViewControllerAnimated:YES completion:nil];
+    }
 }
 
 - (void)toggleEditing {
     BOOL editing = !self.table.editing;
     [self.table setEditing:editing animated:YES];
-    self.navigationItem.leftBarButtonItem.title = editing ? @"完成" : @"编辑";
+    self.navEditItem.title = editing ? @"完成" : @"编辑";
 }
 
 #pragma mark - 增删

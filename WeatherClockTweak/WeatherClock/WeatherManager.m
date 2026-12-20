@@ -197,6 +197,17 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
 @property (nonatomic, assign) BOOL nameAmbiguous;
 @property (nonatomic, assign) BOOL provinceSpecified;
 
+/// 自动定位失败后改走手动城市链的一次性开关
+@property (nonatomic, assign) BOOL bypassAuto;
+/// 自动定位最近一次失败时间（120s 内不再等 GPS）
+@property (nonatomic, assign) NSTimeInterval autoFailAt;
+/// 定位兜底时手动城市名（用于卡片上的地名显示）
+@property (nonatomic, copy, nullable) NSString *autoFallbackCity;
+
+- (void)fallbackFromAutoForCity:(NSString *)city generation:(NSInteger)gen;
+- (NSString *)manualCityName;
+- (NSString *)labelForCity:(NSString *)city;
+
 - (void)resolveCandidates:(NSArray<NSString *> *)codes province:(NSString *)prov
                      query:(NSString *)query completion:(void (^)(NSArray<NSString *> *))done;
 
@@ -787,6 +798,51 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
     return [[WCPPrefs defaults] boolForKey:@"WCAutoLocation"];
 }
 
+/// 手动模式下的城市名（城市列表第一个 / 或「天气城市」输入框）
+- (NSString *)manualCityName {
+    NSUserDefaults *d = [WCPPrefs defaults];
+    NSArray *raw = [d arrayForKey:kWCCityList];
+    if ([raw isKindOfClass:[NSArray class]]) {
+        for (id it in raw) {
+            if (![it isKindOfClass:[NSDictionary class]]) continue;
+            NSString *n = [((NSDictionary *)it)[@"n"] description];
+            BOOL on = ((NSDictionary *)it)[@"on"] ? [((NSDictionary *)it)[@"on"] boolValue] : YES;
+            if (on && n.length) return [n stringByTrimmingCharactersInSet:
+                                        [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        }
+    }
+    NSString *c = [d stringForKey:@"WCWeatherCity"];
+    if (!c.length) c = [d stringForKey:@"WCCityName"];
+    return [c stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
+/// 卡片上显示的地名：自动定位用反查地名 / 兜底用手动城市名，别把 @auto 漏到界面上
+- (NSString *)labelForCity:(NSString *)city {
+    if (![city isEqualToString:kWCAutoCityKey]) return city;
+    if (self.autoFallbackCity.length) return self.autoFallbackCity;
+    return [self autoPlaceName];
+}
+
+/// 定位取不到（被拒 / 超时 / 无信号）：改用手动城市的地名，但数据仍写在 @auto 这个缓存键下
+- (void)fallbackFromAutoForCity:(NSString *)city generation:(NSInteger)gen {
+    NSString *manual = [self manualCityName];
+    if (manual.length == 0) {
+        // 没配城市：给个明确的失败占位，别让卡片一直停在「获取中」
+        WCCurrentCondition *p = [self placeholderWithCity:@"未设置城市"];
+        p.errorText = @"定位不可用，请到设置里填一个城市";
+        [self commitCondition:p city:city generation:gen];
+        return;
+    }
+    self.autoFallbackCity = manual;
+    __weak typeof(self) ws = self;
+    [self fetchCityCodes:manual completion:^(NSArray<NSString *> *codes) {
+        __strong typeof(ws) s = ws;
+        if (!s) return;
+        s.bypassAuto = YES;
+        [s fetchWeatherWithCodes:codes city:city generation:gen];
+    }];
+}
+
 /// 定位反查到的地名（没查到就用「当前位置」）
 - (NSString *)autoPlaceName {
     NSString *n = [[WCPPrefs defaults] stringForKey:@"WCAutoPlaceName"];
@@ -812,14 +868,20 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
 - (void)fetchWeatherWithCodes:(NSArray<NSString *> *)codes city:(NSString *)city generation:(NSInteger)gen {
     NSMutableArray<NSString *> *mut = [NSMutableArray arrayWithArray:[self expandCandidates:codes]];
 
-    // ⓪ 自动定位：直接拿当前坐标打 WeatherKit，取不到就回退下面的城市链
-    if ([self autoLocationEnabled]) {
+    // ⓪ 自动定位：直接拿当前坐标打 WeatherKit，取不到就回退手动城市
+    if ([self autoLocationEnabled] && !self.bypassAuto) {
+        // 刚失败过：2 分钟内不再等 GPS，直接用手动城市，避免每次都卡 8 秒
+        if (self.autoFailAt > 0 && [[NSDate date] timeIntervalSince1970] - self.autoFailAt < 120.0) {
+            [self fallbackFromAutoForCity:city generation:gen];
+            return;
+        }
         __weak typeof(self) wSelf = self;
-        [[WCLocator shared] coordinateWithTimeout:8.0 completion:^(double lat, double lon, BOOL ok) {
+        [[WCLocator shared] coordinateWithTimeout:6.0 completion:^(double lat, double lon, BOOL ok) {
             __strong typeof(wSelf) s0 = wSelf;
             if (!s0) return;
             if (!ok) {
-                [s0 fallbackChainForCodes:mut city:city generation:gen];
+                s0.autoFailAt = [[NSDate date] timeIntervalSince1970];
+                [s0 fallbackFromAutoForCity:city generation:gen];
                 return;
             }
             [s0 refreshAutoPlaceNameLat:lat lon:lon];
@@ -828,15 +890,19 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
                 __strong typeof(wSelf) s1 = wSelf;
                 if (!s1) return;
                 if (c && c.conditionText.length && ![c.conditionText isEqualToString:@"--"]) {
+                    s1.autoFailAt = 0;
                     c.locationName = [s1 autoPlaceName];
                     [s1 commitCondition:c city:city generation:gen];
                     return;
                 }
-                [s1 fallbackChainForCodes:mut city:city generation:gen];
+                s1.autoFailAt = [[NSDate date] timeIntervalSince1970];
+                [s1 fallbackFromAutoForCity:city generation:gen];
             }];
         }];
         return;
     }
+    // 走的就是「定位失败后的手动兜底」，用完立刻复位，别拖累下一次
+    self.bypassAuto = NO;
 
     // ① 首选：系统天气同源（Apple WeatherKit）。先把城市解成坐标（有缓存秒出）
     __weak typeof(self) weakSelf = self;
@@ -852,7 +918,7 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
             __strong typeof(weakSelf) s2 = weakSelf;
             if (!s2) return;
             if (c && c.conditionText.length && ![c.conditionText isEqualToString:@"--"]) {
-                c.locationName = city;
+                c.locationName = [s2 labelForCity:city];
                 [s2 commitCondition:c city:city generation:gen];
                 return;
             }
@@ -1568,6 +1634,12 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
 - (void)commitCondition:(WCCurrentCondition *)cond city:(NSString *)city generation:(NSInteger)gen {
     if (![self isGenerationCurrent:gen forCity:city]) {
         return;   // 旧请求，只丢弃，不回调（避免闪回旧数据）
+    }
+
+    // @auto 只是内部缓存键，任何情况下都不要把字面量显示到卡片上
+    if ([city isEqualToString:kWCAutoCityKey] &&
+        (!cond.locationName.length || [cond.locationName isEqualToString:kWCAutoCityKey])) {
+        cond.locationName = [self labelForCity:city];
     }
 
     // 占位（全源失败）不写缓存，否则下次呼出 6 小时内都只看到 "--"

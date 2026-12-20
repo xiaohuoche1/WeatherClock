@@ -23,13 +23,35 @@ static NSString *const kWCDiskCacheFile = @"weather-cache.plist";
 @property (nonatomic, strong) CLLocationManager *mgr;
 @property (nonatomic, copy, nullable) void (^pending)(double, double, BOOL);
 @property (nonatomic, assign) BOOL waiting;
+@property (nonatomic, strong) CLLocation *best;      // 本次等待里精度最好的一次
+@property (nonatomic, assign) NSTimeInterval startedAt;
 @property (nonatomic, assign) double lastLat;
 @property (nonatomic, assign) double lastLon;
 @property (nonatomic, assign) NSTimeInterval lastAt;
+@property (nonatomic, assign) double lastAcc;        // 上次采用的精度（米），>1500 就不复用
 + (instancetype)shared;
 - (void)coordinateWithTimeout:(NSTimeInterval)timeout
                    completion:(void (^)(double lat, double lon, BOOL ok))done;
 @end
+
+/// SpringBoard 里没有定位权限时用户看不到任何提示，所以把每次定位的过程写成一行字存进偏好域，
+/// 设置页「定位自检」直接读这行字，就能看出到底是没权限、还是精度太差。
+static void wc_storeFixInfo(NSString *s) {
+    NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:@"com.jiboteng.weatherclock"];
+    [d setObject:(s ?: @"") forKey:@"WCLastFixInfo"];
+    [d synchronize];
+}
+
+static NSString *wc_authName(CLAuthorizationStatus st) {
+    switch (st) {
+        case kCLAuthorizationStatusNotDetermined: return @"未决定";
+        case kCLAuthorizationStatusRestricted:    return @"受限";
+        case kCLAuthorizationStatusDenied:        return @"被拒绝";
+        case kCLAuthorizationStatusAuthorizedAlways: return @"始终允许";
+        case kCLAuthorizationStatusAuthorizedWhenInUse: return @"使用期间";
+        default: return @"未知";
+    }
+}
 
 @implementation WCLocator
 
@@ -44,7 +66,11 @@ static NSString *const kWCDiskCacheFile = @"weather-cache.plist";
     if (!_mgr) {
         _mgr = [[CLLocationManager alloc] init];
         _mgr.delegate = self;
-        _mgr.desiredAccuracy = kCLLocationAccuracyKilometer;
+        // 以前给的是「公里级」，iOS 会立刻塞一个基站/Wi-Fi 粗定位（偏差几百公里也照样回调），
+        // 卡片就会显示成隔壁省的城市。改成百米级，并且自己在回调里筛精度。
+        _mgr.desiredAccuracy = kCLLocationAccuracyHundredMeters;
+        _mgr.distanceFilter = kCLDistanceFilterNone;
+        _mgr.pausesLocationUpdatesAutomatically = NO;
     }
     return _mgr;
 }
@@ -52,18 +78,24 @@ static NSString *const kWCDiskCacheFile = @"weather-cache.plist";
 - (void)coordinateWithTimeout:(NSTimeInterval)timeout
                    completion:(void (^)(double, double, BOOL))done {
     NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
-    // 10 分钟内复用上一次定位，避免每次呼出都唤醒 GPS
-    if (self.lastAt > 0 && now - self.lastAt < 600.0 && self.lastLat != 0 && self.lastLon != 0) {
+    // 10 分钟内复用上一次定位，避免每次呼出都唤醒 GPS（只复用精度够的那次）
+    if (self.lastAt > 0 && now - self.lastAt < 600.0 && self.lastAcc > 0 && self.lastAcc <= 1500.0 &&
+        self.lastLat != 0 && self.lastLon != 0) {
         if (done) done(self.lastLat, self.lastLon, YES);
         return;
     }
     // 同一时间只等一次，后来的直接失败回退（不让卡片卡住）
     if (self.waiting) { if (done) done(0, 0, NO); return; }
     self.waiting = YES;
+    self.best = nil;
+    self.startedAt = now;
     self.pending = done;
 
     CLAuthorizationStatus st = [CLLocationManager authorizationStatus];
+    NSString *auth = wc_authName(st);
     if (st == kCLAuthorizationStatusDenied || st == kCLAuthorizationStatusRestricted) {
+        wc_storeFixInfo([NSString stringWithFormat:@"授权=%@（SpringBoard 没有定位权限）→ 已回退手动城市",
+                                                   auth]);
         [self finishLat:0 lon:0 ok:NO];
         return;
     }
@@ -72,19 +104,38 @@ static NSString *const kWCDiskCacheFile = @"weather-cache.plist";
     }
     [[self mgr] startUpdatingLocation];
 
+    NSTimeInterval wait = (timeout > 0 ? timeout : 10.0);
     __weak typeof(self) ws = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((timeout > 0 ? timeout : 8.0) * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         __strong typeof(ws) s2 = ws;
         if (!s2 || !s2.waiting) return;
         [s2.mgr stopUpdatingLocation];
-        [s2 finishLat:0 lon:0 ok:NO];
+        // 超时但手里有一次「勉强能用」的定位（精度 ≤6km、5 分钟内）就用它，否则老实回退
+        CLLocation *b = s2.best;
+        BOOL usable = b && b.horizontalAccuracy > 0 && b.horizontalAccuracy <= 6000.0 &&
+                      fabs([b.timestamp timeIntervalSinceNow]) <= 300.0;
+        if (usable) {
+            wc_storeFixInfo([NSString stringWithFormat:@"授权=%@ 坐标=%.4f,%.4f 精度=±%.0fm 超时后采用（偏差可能较大）",
+                                                       wc_authName([CLLocationManager authorizationStatus]),
+                                                       b.coordinate.latitude, b.coordinate.longitude,
+                                                       b.horizontalAccuracy]);
+            [s2.mgr stopUpdatingLocation];
+            [s2 finishLat:b.coordinate.latitude lon:b.coordinate.longitude ok:YES];
+            s2.lastAcc = b.horizontalAccuracy;
+        } else {
+            wc_storeFixInfo([NSString stringWithFormat:@"授权=%@ 结果=超时，没有精度合格的坐标%@",
+                                                       wc_authName([CLLocationManager authorizationStatus]),
+                                                       b ? [NSString stringWithFormat:@"（最好一次 ±%.0fm）", b.horizontalAccuracy] : @""]);
+            [s2 finishLat:0 lon:0 ok:NO];
+        }
     });
 }
 
 - (void)finishLat:(double)lat lon:(double)lon ok:(BOOL)ok {
     if (!self.waiting) return;
     self.waiting = NO;
+    self.best = nil;
     void (^cb)(double, double, BOOL) = self.pending;
     self.pending = nil;
     if (ok) {
@@ -96,15 +147,37 @@ static NSString *const kWCDiskCacheFile = @"weather-cache.plist";
 }
 
 - (void)locationManager:(CLLocationManager *)manager didUpdateLocations:(NSArray<CLLocation *> *)locations {
-    CLLocation *loc = locations.lastObject;
-    if (!loc || loc.horizontalAccuracy < 0) return;
-    [manager stopUpdatingLocation];
-    [self finishLat:loc.coordinate.latitude lon:loc.coordinate.longitude ok:YES];
+    if (!self.waiting) return;
+    for (CLLocation *loc in locations) {
+        if (![loc isKindOfClass:[CLLocation class]]) continue;
+        if (loc.horizontalAccuracy <= 0) continue;                       // 无效定位
+        if (fabs([loc.timestamp timeIntervalSinceNow]) > 300.0) continue; // 太旧的缓存点
+        // 精度 ≤1.5km 且是新鲜定位才当真；否则记下最好的一次继续等
+        BOOL good = (loc.horizontalAccuracy <= 1500.0);
+        if (!self.best || loc.horizontalAccuracy < self.best.horizontalAccuracy) self.best = loc;
+        if (good) {
+            NSTimeInterval cost = [[NSDate date] timeIntervalSince1970] - self.startedAt;
+            wc_storeFixInfo([NSString stringWithFormat:@"授权=%@ 坐标=%.4f,%.4f 精度=±%.0fm 用时%.1fs",
+                                                       wc_authName(manager.authorizationStatus),
+                                                       loc.coordinate.latitude, loc.coordinate.longitude,
+                                                       loc.horizontalAccuracy, cost]);
+            [manager stopUpdatingLocation];
+            [self finishLat:loc.coordinate.latitude lon:loc.coordinate.longitude ok:YES];
+            self.lastAcc = loc.horizontalAccuracy;
+            return;
+        }
+    }
 }
 
 - (void)locationManager:(CLLocationManager *)manager didFailWithError:(NSError *)error {
-    [manager stopUpdatingLocation];
-    [self finishLat:0 lon:0 ok:NO];
+    if (!self.waiting) { [manager stopUpdatingLocation]; return; }
+    // kCLErrorLocationUnknown 是「暂时定不出来」，继续等超时再决定，不要立刻判死
+    if (error.code == kCLErrorDenied) {
+        [manager stopUpdatingLocation];
+        wc_storeFixInfo([NSString stringWithFormat:@"授权=%@（系统回报定位被拒绝）→ 已回退手动城市",
+                                                   wc_authName(manager.authorizationStatus)]);
+        [self finishLat:0 lon:0 ok:NO];
+    }
 }
 
 - (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
@@ -348,6 +421,12 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
             [d removeObjectForKey:@"WCGeoCoordCache"];
             [d setInteger:2 forKey:@"WCGeoCoordCacheVer"];
             [d synchronize];
+        }
+        // 定位精度修复版本 2：旧版可能被 iOS 塞过几百公里外的粗定位，@auto 缓存留着会继续显示错的省份
+        if ([d integerForKey:@"WCAutoFixVer"] < 2) {
+            [d setInteger:2 forKey:@"WCAutoFixVer"];
+            [d synchronize];
+            [self clearCacheForCity:kWCAutoCityKey];
         }
     }
     return self;
@@ -876,7 +955,7 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
             return;
         }
         __weak typeof(self) wSelf = self;
-        [[WCLocator shared] coordinateWithTimeout:6.0 completion:^(double lat, double lon, BOOL ok) {
+        [[WCLocator shared] coordinateWithTimeout:10.0 completion:^(double lat, double lon, BOOL ok) {
             __strong typeof(wSelf) s0 = wSelf;
             if (!s0) return;
             if (!ok) {

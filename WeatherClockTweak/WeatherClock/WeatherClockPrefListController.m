@@ -445,6 +445,32 @@ static NSString *WCBundleVersion(void) {
     [d synchronize];
 }
 
+/// 「定位自检」：SpringBoard 里定位失败是静默的（没有系统弹窗），所以把上次定位的过程显示出来
+- (void)locatorDiag {
+    if ([self presentedViewController]) return;
+    NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:kWCSuiteName];
+    NSString *info = [d objectForKey:@"WCLastFixInfo"];
+    NSString *place = [d objectForKey:@"WCAutoPlaceName"];
+    BOOL autoOn = [d objectForKey:@"WCAutoLocation"] ? [d boolForKey:@"WCAutoLocation"] : YES;
+    NSString *city = [d objectForKey:@"WCWeatherCity"];
+    NSMutableString *msg = [NSMutableString string];
+    [msg appendFormat:@"上次定位：%@\n\n", info.length ? info
+        : @"还没有记录（装上这版后，第一次呼出卡片时才会写一条）"];
+    [msg appendFormat:@"反查地名：%@\n\n", place.length ? place : @"（空）"];
+    [msg appendFormat:@"当前模式：%@\n", autoOn ? @"自动定位（失败自动回退下面的城市）"
+                                              : @"手动城市"];
+    [msg appendFormat:@"手动城市：%@\n\n", city.length ? city : @"（没填）"];
+    [msg appendString:@"精度要 ≤1500 米才算数；「授权=被拒绝 / 未决定」说明 SpringBoard 没拿到定位权限，"
+                     @"这种在越狱机上很常见（系统设置里往往找不到 SpringBoard 这一项），关掉「自动定位」用城市最稳。"];
+    UIAlertController *al = [UIAlertController alertControllerWithTitle:@"定位自检"
+                                                              message:msg
+                                                       preferredStyle:UIAlertControllerStyleAlert];
+    [al addAction:[UIAlertAction actionWithTitle:@"知道了"
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *a) { }]];
+    [self presentViewController:al animated:YES completion:nil];
+}
+
 /// 「关于」里的入口：随时再看，不影响「不再提示」状态
 - (void)showUpdateTipAgain {
     [self showUpdateTip];

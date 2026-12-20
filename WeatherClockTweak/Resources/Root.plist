@@ -753,7 +753,7 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>footerText</key>
-			<string>「自动定位」打开后按手机当前坐标取天气，城市列表与轮播暂时失效（想固定看某个城市就关掉它）。关掉后按下面填的城市取：城市可以写「朔州」「山西朔州」；同名区县写「广东白云区」或 9 位城市码（广州白云区 101280110）。城市多时进「管理城市列表」统一维护：增删、拖动排序、每个城市单独开关，轮播按那里的顺序走。</string>
+			<string>「自动定位」打开后按手机当前坐标取天气，城市列表与轮播暂时失效（想固定看某个城市就关掉它）。关掉后按下面填的城市取：城市可以写「朔州」「山西朔州」；同名区县写「广东白云区」或 9 位城市码（广州白云区 101280110）。城市多时进「管理城市列表」统一维护：增删、拖动排序、每个城市单独开关，轮播按那里的顺序走。「定位自检」会显示上次定位的授权状态、坐标和精度：精度超过 1500 米（基站/Wi-Fi 粗定位）本插件一律丢弃，宁可回退到手动城市，避免卡片显示成隔壁省。</string>
 			<key>label</key>
 			<string>🌤️ 天气</string>
 		</dict>
@@ -780,6 +780,14 @@
 			<string>WCAutoLocation</string>
 			<key>label</key>
 			<string>自动定位（用手机当前位置）</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>locatorDiag</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>定位自检（看权限 / 坐标 / 精度）</string>
 		</dict>
 		<dict>
 			<key>cell</key>

@@ -934,13 +934,125 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
     CLGeocoder *gc = [[CLGeocoder alloc] init];
     [gc reverseGeocodeLocation:loc completionHandler:^(NSArray<CLPlacemark *> *marks, NSError *err) {
         CLPlacemark *p = marks.firstObject;
-        NSString *name = p.locality.length ? p.locality
-                       : (p.subLocality.length ? p.subLocality : p.administrativeArea);
+        if (!p) return;
+        // 要精确到区县：地级市 locality=朔州市、subLocality=朔城区，拼起来才是「朔州市朔城区」
+        NSString *cityD  = p.locality.length ? p.locality : @"";
+        NSString *distD  = p.subLocality.length ? p.subLocality : @"";
+        NSString *area   = p.administrativeArea.length ? p.administrativeArea : @"";
+        NSString *name = nil;
+        if (distD.length && cityD.length && ![distD isEqualToString:cityD] &&
+            ![distD hasPrefix:cityD] && ![cityD hasPrefix:distD]) {
+            name = [cityD stringByAppendingString:distD];
+        } else if (distD.length) {
+            name = distD;
+        } else if (cityD.length) {
+            name = cityD;
+        } else if (area.length) {
+            name = area;
+        }
         if ([name length]) {
             NSUserDefaults *d = [WCPPrefs defaults];
             [d setObject:name forKey:@"WCAutoPlaceName"];
             [d synchronize];
         }
+    }];
+}
+
+/// 系统天气 App 里同步过来的坐标（由 WeatherClockWeatherBridge 写进同一偏好域）
+- (BOOL)bridgeFixLat:(double *)outLat lon:(double *)outLon age:(NSTimeInterval *)outAge {
+    id f = [[WCPPrefs defaults] objectForKey:@"WCWeatherAppFix"];
+    if (![f isKindOfClass:[NSDictionary class]]) return NO;
+    double lat = [f[@"lat"] doubleValue], lon = [f[@"lon"] doubleValue];
+    double acc = [f[@"acc"] doubleValue], at = [f[@"at"] doubleValue];
+    if (lat == 0 || lon == 0 || acc <= 0 || acc > 1500) return NO;
+    if (at <= 0) return NO;
+    if (outLat) *outLat = lat;
+    if (outLon) *outLon = lon;
+    if (outAge) *outAge = [[NSDate date] timeIntervalSince1970] - at;
+    return YES;
+}
+
+/// 从 IP 定位服务的返回里抠坐标 + 地名（各家字段名不同，统一在这里兼容）
+- (BOOL)parseIPGeo:(NSDictionary *)j lat:(double *)lat lon:(double *)lon name:(NSString **)name {
+    if (![j isKindOfClass:[NSDictionary class]]) return NO;
+    id st = j[@"status"];
+    if ([st isKindOfClass:[NSString class]] && ![st isEqualToString:@"success"]) return NO;
+    NSString *cc = [j[@"countryCode"] description] ?: [j[@"country_code"] description];
+    NSString *country = [j[@"country"] description];
+    BOOL cn = [cc.uppercaseString isEqualToString:@"CN"] || [country containsString:@"中国"] ||
+              [country containsString:@"China"];
+    if (!cn) return NO;
+    double la = [j[@"lat"] doubleValue], lo = [j[@"lon"] doubleValue];
+    if (la == 0 && lo == 0) { la = [j[@"latitude"] doubleValue]; lo = [j[@"longitude"] doubleValue]; }
+    if (la == 0 || lo == 0) return NO;
+    if (la < -90 || la > 90 || lo < -180 || lo > 180) return NO;
+    if (lat) *lat = la;
+    if (lon) *lon = lo;
+    if (name) {
+        NSString *city = [j[@"city"] description];
+        NSString *region = [j[@"regionName"] description] ?: [j[@"region"] description];
+        if (city.length && region.length) *name = [NSString stringWithFormat:@"%@·%@", region, city];
+        else *name = city.length ? city : region;
+    }
+    return YES;
+}
+
+/// IP 定位：SpringBoard 拿不到定位权限时用它顶上（城市级精度，不需要任何授权）
+- (void)ipLocateWithCompletion:(void (^)(double lat, double lon, NSString *name, BOOL ok))done {
+    NSArray<NSString *> *urls = @[
+        @"http://ip-api.com/json/?lang=zh-CN&fields=status,country,countryCode,regionName,city,lat,lon",
+        @"https://api.ip.sb/geoip",
+        @"https://ipapi.co/json/",
+    ];
+    [self ipTryIndex:0 urls:urls done:done];
+}
+
+- (void)ipTryIndex:(NSUInteger)i
+              urls:(NSArray<NSString *> *)urls
+              done:(void (^)(double lat, double lon, NSString *name, BOOL ok))done {
+    if (i >= urls.count) { if (done) done(0, 0, nil, NO); return; }
+    __weak typeof(self) ws = self;
+    [self httpJSON:urls[i] timeout:5.0 completion:^(id json, NSError *e) {
+        __strong typeof(ws) s = ws;
+        if (!s) { if (done) done(0, 0, nil, NO); return; }
+        double la = 0, lo = 0;
+        NSString *nm = nil;
+        if ([s parseIPGeo:json lat:&la lon:&lo name:&nm]) {
+            wc_storeFixInfo([NSString stringWithFormat:@"IP定位 %@ 坐标=%.4f,%.4f（城市级，精度约 5-50km，只到市/区）",
+                                                       nm.length ? nm : @"中国", la, lo]);
+            if (done) done(la, lo, nm, YES);
+            return;
+        }
+        [s ipTryIndex:i + 1 urls:urls done:done];
+    }];
+}
+
+/// 自动定位取坐标的完整顺序：GPS → 系统天气 App 带过来的点（6 小时内）→ IP 定位 → 失败
+- (void)resolveAutoCoordinate:(void (^)(double lat, double lon, NSString *src, BOOL ok))done {
+    __weak typeof(self) ws = self;
+    [[WCLocator shared] coordinateWithTimeout:4.0 completion:^(double lat, double lon, BOOL ok) {
+        __strong typeof(ws) s = ws;
+        if (!s) return;
+        if (ok) { if (done) done(lat, lon, @"GPS", YES); return; }
+        double blat = 0, blon = 0;
+        NSTimeInterval bage = 0;
+        BOOL hasBridge = [s bridgeFixLat:&blat lon:&blon age:&bage];
+        if (hasBridge && bage >= 0 && bage < 6 * 3600.0) {
+            wc_storeFixInfo([NSString stringWithFormat:@"用系统天气 App 同步的坐标 %.4f,%.4f（%.0f 分钟前）",
+                                                       blat, blon, bage / 60.0]);
+            if (done) done(blat, blon, @"天气App", YES);
+            return;
+        }
+        [s ipLocateWithCompletion:^(double ilat, double ilon, NSString *name, BOOL iok) {
+            if (iok) { if (done) done(ilat, ilon, name ?: @"IP", YES); return; }
+            if (hasBridge) {
+                wc_storeFixInfo([NSString stringWithFormat:@"用系统天气 App 同步的坐标 %.4f,%.4f（%.1f 天前，可能已过期）",
+                                                           blat, blon, bage / 86400.0]);
+                if (done) done(blat, blon, @"天气App", YES);
+                return;
+            }
+            if (done) done(0, 0, nil, NO);
+        }];
     }];
 }
 
@@ -955,7 +1067,7 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
             return;
         }
         __weak typeof(self) wSelf = self;
-        [[WCLocator shared] coordinateWithTimeout:10.0 completion:^(double lat, double lon, BOOL ok) {
+        [self resolveAutoCoordinate:^(double lat, double lon, NSString *src, BOOL ok) {
             __strong typeof(wSelf) s0 = wSelf;
             if (!s0) return;
             if (!ok) {

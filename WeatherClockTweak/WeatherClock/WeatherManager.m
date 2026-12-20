@@ -929,21 +929,80 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
 
 /// 定位反查到的地名（没查到就用「当前位置」）
 - (NSString *)autoPlaceName {
-    NSString *n = [[WCPPrefs defaults] stringForKey:@"WCAutoPlaceName"];
-    return n.length ? n : @"当前位置";
+    NSUserDefaults *d = [WCPPrefs defaults];
+    NSString *n = [d stringForKey:@"WCAutoPlaceName"];
+    if (n.length) return n;
+    // 反查还没回来（SpringBoard 里 CLGeocoder 经常直接失败）时，先用 IP 给的省市名顶上，别显示「当前位置」
+    NSString *ip = [d stringForKey:@"WCAutoIpName"];
+    return ip.length ? ip : @"当前位置";
 }
 
-/// 拿定位结果反查一次地名并缓存，供下次显示（不阻塞本次取数）
+/// 坐标反查区县地名：优先走 HTTP 反查（SpringBoard 里 CLGeocoder 常被系统挡），拿到就写 WCAutoPlaceName
 - (void)refreshAutoPlaceNameLat:(double)lat lon:(double)lon {
+    NSString *u = [NSString stringWithFormat:
+        @"https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=%.5f&longitude=%.5f&localityLanguage=zh",
+        lat, lon];
+    __weak typeof(self) ws = self;
+    [self httpJSON:u timeout:5.0 completion:^(id json, NSError *e) {
+        __strong typeof(ws) s = ws;
+        if (!s) return;
+        NSString *name = [s districtNameFromRevGeo:json];
+        if (name.length) {
+            NSUserDefaults *d = [WCPPrefs defaults];
+            [d setObject:name forKey:@"WCAutoPlaceName"];
+            [d synchronize];
+            return;
+        }
+        [s clGeocodeNameLat:lat lon:lon];
+    }];
+}
+
+/// 从 bigdatacloud 的反查结果里挑出「市 + 区/县」
+- (NSString *)districtNameFromRevGeo:(NSDictionary *)j {
+    if (![j isKindOfClass:[NSDictionary class]]) return nil;
+    NSString *city = [j[@"city"] description];
+    if (![self isChineseText:city]) city = nil;
+    NSString *district = nil;
+    id info = j[@"localityInfo"];
+    if ([info isKindOfClass:[NSDictionary class]]) {
+        id adm = ((NSDictionary *)info)[@"administrative"];
+        if ([adm isKindOfClass:[NSArray class]]) {
+            for (id it in (NSArray *)adm) {
+                if (![it isKindOfClass:[NSDictionary class]]) continue;
+                NSString *n = [it[@"name"] description];
+                if (![self isChineseText:n]) continue;
+                if ([n hasSuffix:@"区"] || [n hasSuffix:@"县"] || [n hasSuffix:@"旗"] ||
+                    [n hasSuffix:@"市"] || [n hasSuffix:@"盟"]) {
+                    if ([n hasSuffix:@"市"] && city.length) continue;  // 地级市本身跳过
+                    district = n;
+                }
+            }
+        }
+        if (!city.length) {
+            id loc = ((NSDictionary *)info)[@"locality"];
+            NSString *ln = [loc isKindOfClass:[NSArray class]] ? [((NSArray *)loc).firstObject description] : nil;
+            if ([self isChineseText:ln]) city = ln;
+        }
+    }
+    if (!city.length) city = [j[@"principalSubdivision"] description];
+    if (![self isChineseText:city]) city = nil;
+    if (district.length && city.length && ![district isEqualToString:city] &&
+        ![district hasPrefix:city]) {
+        return [city stringByAppendingString:district];
+    }
+    return district.length ? district : city;
+}
+
+/// 兜底：Apple 自己的反查（能成功就用它，一样的区县级）
+- (void)clGeocodeNameLat:(double)lat lon:(double)lon {
     CLLocation *loc = [[CLLocation alloc] initWithLatitude:lat longitude:lon];
     CLGeocoder *gc = [[CLGeocoder alloc] init];
     [gc reverseGeocodeLocation:loc completionHandler:^(NSArray<CLPlacemark *> *marks, NSError *err) {
         CLPlacemark *p = marks.firstObject;
         if (!p) return;
-        // 要精确到区县：地级市 locality=朔州市、subLocality=朔城区，拼起来才是「朔州市朔城区」
-        NSString *cityD  = p.locality.length ? p.locality : @"";
-        NSString *distD  = p.subLocality.length ? p.subLocality : @"";
-        NSString *area   = p.administrativeArea.length ? p.administrativeArea : @"";
+        NSString *cityD = p.locality.length ? p.locality : @"";
+        NSString *distD = p.subLocality.length ? p.subLocality : @"";
+        NSString *area  = p.administrativeArea.length ? p.administrativeArea : @"";
         NSString *name = nil;
         if (distD.length && cityD.length && ![distD isEqualToString:cityD] &&
             ![distD hasPrefix:cityD] && ![cityD hasPrefix:distD]) {
@@ -989,8 +1048,11 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
     if (name) {
         NSString *city = [j[@"city"] description];
         NSString *region = [j[@"regionName"] description] ?: [j[@"region"] description];
-        if (city.length && region.length) *name = [NSString stringWithFormat:@"%@·%@", region, city];
-        else *name = city.length ? city : region;
+        NSString *nm = nil;
+        if (city.length && region.length) nm = [NSString stringWithFormat:@"%@·%@", region, city];
+        else nm = city.length ? city : region;
+        // 有的源给英文（Shanxi / Shuozhou），英文名宁可不显示，交给后面的中文反查
+        if (name) *name = [self isChineseText:nm] ? nm : nil;
     }
     return YES;
 }
@@ -1015,6 +1077,7 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
         [d setObject:@{@"lat": @(la), @"lon": @(lo), @"name": (nm ?: @""),
                        @"at": @([[NSDate date] timeIntervalSince1970])}
               forKey:@"WCLastAutoFix"];
+        if (nm.length) [d setObject:nm forKey:@"WCAutoIpName"];
         [d synchronize];
         if (done) done(la, lo, nm, YES);
     };
@@ -1078,6 +1141,7 @@ static NSString *wc_aqiLevel(NSInteger aqi) {
         }];
     }];
 }
+
 
 - (void)fetchWeatherWithCodes:(NSArray<NSString *> *)codes city:(NSString *)city generation:(NSInteger)gen {
     NSMutableArray<NSString *> *mut = [NSMutableArray arrayWithArray:[self expandCandidates:codes]];
